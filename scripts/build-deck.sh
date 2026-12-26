@@ -6,7 +6,9 @@ set -euo pipefail
 # TSB_TOOLCHAIN is set by the flake app to the pinned Rust toolchain.
 : "${TSB_TOOLCHAIN:?run this through nix run .#build-deck}"
 
-IMAGE="registry.gitlab.steamos.cloud/steamrt/sniper/sdk:3.0.20261209.273065@sha256:538467fc0dac5d84a4ebea9ca6533605bc2e0afba3b0707b5ac4bb37fbbd19d1"
+IMAGE="localhost/tsb-sniper-sdk:3.0.20261209.273065"  # pinned by digest in fetch-sniper
+
+fetch-sniper
 
 root=$(jj root)
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/tsb/deck-build"

@@ -25,10 +25,10 @@
         vulkan-loader
         libxkbcommon
         wayland
-        xorg.libX11
-        xorg.libXcursor
-        xorg.libXi
-        xorg.libXrandr
+        libx11
+        libxcursor
+        libxi
+        libxrandr
       ];
 
       checkBinary = pkgs.writeShellApplication {
@@ -37,12 +37,25 @@
         text = builtins.readFile ./scripts/check-binary.sh;
       };
 
+      fetchSniper = pkgs.writeShellApplication {
+        name = "fetch-sniper";
+        runtimeInputs = with pkgs; [ coreutils curl gnugrep gnused ];
+        text = builtins.readFile ./scripts/fetch-sniper.sh;
+      };
+
       # podman comes from the host (the one allowed host requirement).
       buildDeck = pkgs.writeShellApplication {
         name = "build-deck";
-        runtimeInputs = [ pkgs.coreutils checkBinary ]; # jj: see CLAUDE.md note on versions
+        runtimeInputs = [ pkgs.coreutils checkBinary fetchSniper ]; # jj: see CLAUDE.md note on versions
         runtimeEnv.TSB_TOOLCHAIN = "${toolchain}";
         text = builtins.readFile ./scripts/build-deck.sh;
+      };
+
+      deployDeck = pkgs.writeShellApplication {
+        name = "deploy-deck";
+        runtimeInputs = [ pkgs.coreutils pkgs.openssh buildDeck ];
+        runtimeEnv.TSB_LAUNCHER_STUB = "${./scripts/launcher-stub.sh}";
+        text = builtins.readFile ./scripts/deploy-deck.sh;
       };
 
       app = drv: { type = "app"; program = pkgs.lib.getExe drv; };
@@ -50,12 +63,20 @@
     {
       apps.${system} = {
         build-deck = app buildDeck;
+        deploy-deck = app deployDeck;
+        fetch-sniper = app fetchSniper;
         check-binary = app checkBinary;
       };
 
       devShells.${system}.default = pkgs.mkShell {
         packages = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold ] ++ buildInputs;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+        # Cargo looks for subcommands (cargo-fmt, cargo-clippy) in
+        # $CARGO_HOME/bin first. A user-level rustup there would install its
+        # own toolchain, so give the shell its own CARGO_HOME.
+        shellHook = ''
+          export CARGO_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/tsb/cargo-home"
+        '';
       };
 
       formatter.${system} = pkgs.nixfmt-rfc-style;
