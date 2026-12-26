@@ -1,0 +1,8 @@
+/target
+/result
+/result-*
+/dist
+*.key
+*.sec
+peers.toml
+.direnv
