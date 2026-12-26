@@ -39,7 +39,7 @@
 
       fetchSniper = pkgs.writeShellApplication {
         name = "fetch-sniper";
-        runtimeInputs = with pkgs; [ coreutils curl gnugrep gnused ];
+        runtimeInputs = with pkgs; [ coreutils curl gnugrep gnused skopeo ];
         text = builtins.readFile ./scripts/fetch-sniper.sh;
       };
 

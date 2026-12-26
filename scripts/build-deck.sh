@@ -26,6 +26,7 @@ podman run --rm --userns=keep-id \
   -v "$cache/target:/target" \
   -v "$out:/out" \
   -e "PATH=$TSB_TOOLCHAIN/bin:/usr/local/bin:/usr/bin:/bin" -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \
+  -e "RUSTFLAGS=--remap-path-prefix=$TSB_TOOLCHAIN=/rust-toolchain" \
   -e TSB_BUILD -e TSB_CHANGE \
   "$IMAGE" bash /src/scripts/deck-build-inner.sh
 

@@ -33,11 +33,15 @@ fetch() { # url-path dest digest [accept]
     tries=$((tries + 1))
     if [ $tries -gt 30 ]; then echo "giving up on $dest" >&2; return 1; fi
     if [ -f "$dest" ] && [ -f "$dest.done" ]; then rm -f "$dest" "$dest.done"; fi
-    curl -fL --connect-timeout 20 --speed-limit 10000 --speed-time 60 \
+    if curl -fL --connect-timeout 20 --speed-limit 10000 --speed-time 60 \
       --continue-at - -o "$dest" \
       -H "Authorization: Bearer $(token)" -H "Accept: $accept" \
-      "$REGISTRY/v2/$REPO/$path" && touch "$dest.done" ||
-      { echo "download interrupted, resuming ($tries)" >&2; sleep 5; }
+      "$REGISTRY/v2/$REPO/$path"; then
+      touch "$dest.done"
+    else
+      echo "download interrupted, resuming ($tries)" >&2
+      sleep 5
+    fi
   done
   rm -f "$dest.done"
 }
@@ -45,12 +49,17 @@ fetch() { # url-path dest digest [accept]
 fetch "manifests/$DIGEST" "$dir/manifest.json" "$DIGEST" \
   "application/vnd.docker.distribution.manifest.v2+json"
 
-for d in $(grep -o '"digest": *"sha256:[0-9a-f]*"' "$dir/manifest.json" | grep -o 'sha256:[0-9a-f]*'); do
-  echo "fetching $d"
-  fetch "blobs/$d" "$dir/${d#sha256:}" "$d"
-done
+grep -o '"digest": *"sha256:[0-9a-f]*"' "$dir/manifest.json" | grep -o 'sha256:[0-9a-f]*' |
+  while read -r d; do
+    echo "fetching $d"
+    fetch "blobs/$d" "$dir/${d#sha256:}" "$d"
+  done
 
+# podman 3.4 cannot name an image pulled from a dir: path with dots in it, so
+# wrap the verified blobs in a named docker-archive and load that.
 echo "Directory Transport Version: 1.1" > "$dir/version"
-id=$(podman pull -q "dir:$dir" | tail -1)
-podman tag "$id" "$LOCAL"
+rm -f "$dir.tar"
+skopeo copy --insecure-policy "dir:$dir" "docker-archive:$dir.tar:$LOCAL"
+podman load -i "$dir.tar"
+rm -f "$dir.tar"
 echo "imported $LOCAL"

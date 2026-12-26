@@ -2,6 +2,8 @@
 # Build for the Deck and install into ~/.local/share/tsb/versions/<build> on it,
 # using the same layout as real updates. For fast iteration only.
 set -euo pipefail
+# Remote commands are built on this side on purpose.
+# shellcheck disable=SC2029
 
 host=steam-deck
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
