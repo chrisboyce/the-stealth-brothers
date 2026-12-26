@@ -280,10 +280,10 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 
 - [ ] X230 graphics tried for up to 30 minutes, and the result recorded
 - [ ] If it works, `play` on the laptop fetches and starts the latest build
-- [ ] `deploy-deck` puts a new build on the Deck with one command
-- [ ] `nix run .#build-deck` output passes the binary checks
-- [ ] Launches from Gaming Mode with sticks, triggers and audio working
-- [ ] Holds 60 fps at 1280x800 with 50 moving objects and one shadowed light
+- [x] `deploy-deck` puts a new build on the Deck with one command
+- [x] `nix run .#build-deck` output passes the binary checks (standard loader, no `/nix/store`, glibc 2.30; all needed libraries are SteamOS system libraries)
+- [x] Launches from Gaming Mode with sticks, triggers and audio working (Chris, Deck OLED, 2026-12-26)
+- [x] Holds 60 fps at 1280x800 with 50 moving objects and one shadowed light (Chris, 2026-12-26; vsync on, Deck frame limit 60). Note: the OLED panel runs at 90 Hz; a lower frame limit set in Steam caps the game regardless
 - [ ] Steam button and overlay still work through the launcher. 2026-12-26: they work through the stand-in shell launcher (the Steam button opens the menu, exit works, and the … button opens Quick Settings). Re-check with the real launcher.
 - [x] Record which Steam Linux Runtime the shortcut uses, if any: **none**. The shortcut has no compatibility tool, so the game runs directly on the host SteamOS (3.8.10, glibc 2.41), under gamescope, with Vulkan via RADV. Checked 2026-12-26. The sniper build target stays as-is, as the safe floor.
 
