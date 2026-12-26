@@ -28,11 +28,10 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 - On the Deck, change only this game's own files (`~/.local/share/tsb/`) unless Chris agrees.
 - `fun-time`'s local hostname is `desktop`; refer to it as `fun-time`.
 
-## Open questions
+## Decisions
 
-- jj versions: the host has jj 0.24; nixpkgs has 0.48. The flake does not ship jj yet,
-  because running a much newer jj could upgrade the repo's storage beyond what 0.24 reads.
-  Scripts use the `jj` on PATH until Chris decides.
+- jj is the exception to "tools come from the flake": use the system jj (0.24) and keep jj
+  out of the flake. A much newer jj could upgrade the repo's storage beyond what 0.24 reads.
 
 ## Local state outside the repo (fun-time)
 

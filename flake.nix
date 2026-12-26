@@ -46,7 +46,7 @@
       # podman comes from the host (the one allowed host requirement).
       buildDeck = pkgs.writeShellApplication {
         name = "build-deck";
-        runtimeInputs = [ pkgs.coreutils checkBinary fetchSniper ]; # jj: see CLAUDE.md note on versions
+        runtimeInputs = [ pkgs.coreutils checkBinary fetchSniper ]; # jj: the system one, by decision (CLAUDE.md)
         runtimeEnv.TSB_TOOLCHAIN = "${toolchain}";
         text = builtins.readFile ./scripts/build-deck.sh;
       };
