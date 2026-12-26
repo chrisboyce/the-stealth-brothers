@@ -5,6 +5,7 @@ mod hud;
 mod perf;
 mod player;
 mod scene;
+mod startup_ok;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
@@ -43,6 +44,7 @@ fn main() {
             hud::plugin,
             beep::plugin,
             perf::plugin,
+            startup_ok::plugin,
         ))
         .run();
 }

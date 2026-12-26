@@ -56,7 +56,6 @@
         # Remote commands are built on this side on purpose.
         excludeShellChecks = [ "SC2029" ];
         runtimeInputs = [ pkgs.coreutils pkgs.openssh buildDeck ];
-        runtimeEnv.TSB_LAUNCHER_STUB = "${./scripts/launcher-stub.sh}";
         text = builtins.readFile ./scripts/deploy-deck.sh;
       };
 

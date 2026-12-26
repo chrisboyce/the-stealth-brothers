@@ -1,0 +1,20 @@
+[package]
+name = "tsb-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Tiny and static: no Bevy, no networking. The game uses the library half to
+# reset the failed-start counter.
+[lib]
+name = "tsb_launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "launcher"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -5378,6 +5378,15 @@ name = "tsb"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "tsb-launcher",
+]
+
+[[package]]
+name = "tsb-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

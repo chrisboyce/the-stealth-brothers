@@ -31,3 +31,4 @@ podman run --rm --userns=keep-id \
   "$IMAGE" bash /src/scripts/deck-build-inner.sh
 
 check-binary "$out/tsb/tsb"
+check-binary --static "$out/tsb/launcher"

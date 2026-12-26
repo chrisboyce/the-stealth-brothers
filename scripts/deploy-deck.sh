@@ -19,10 +19,9 @@ root=$(jj root)
 remote=".local/share/tsb"
 ssh "${ssh_opts[@]}" "$host" "mkdir -p $remote/versions/$TSB_BUILD.part"
 scp "${ssh_opts[@]}" -q -r "$root/dist/deck/tsb/." "$host:$remote/versions/$TSB_BUILD.part/"
-scp "${ssh_opts[@]}" -q "$TSB_LAUNCHER_STUB" "$host:$remote/launcher.new"
 ssh "${ssh_opts[@]}" "$host" "set -e; cd $remote
   mv versions/$TSB_BUILD.part versions/$TSB_BUILD
-  chmod +x launcher.new && mv -f launcher.new launcher
+  cp versions/$TSB_BUILD/launcher launcher.new && mv -f launcher.new launcher
   if [ -L current ]; then ln -sfn \"\$(readlink current)\" previous.new && mv -fT previous.new previous; fi
   ln -sfn versions/$TSB_BUILD current.new && mv -fT current.new current
   ls -1t versions | tail -n +6 | sed 's|^|versions/|' | xargs -r rm -rf"
