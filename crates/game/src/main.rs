@@ -2,6 +2,7 @@
 
 mod beep;
 mod hud;
+mod perf;
 mod player;
 mod scene;
 
@@ -36,6 +37,12 @@ fn main() {
             ..default()
         }))
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
-        .add_plugins((scene::plugin, player::plugin, hud::plugin, beep::plugin))
+        .add_plugins((
+            scene::plugin,
+            player::plugin,
+            hud::plugin,
+            beep::plugin,
+            perf::plugin,
+        ))
         .run();
 }

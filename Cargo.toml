@@ -9,7 +9,7 @@ rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-bevy = "=0.20.1"
+bevy = { version = "=0.20.1", features = ["wav"] }
 
 # Fast dev builds: optimise dependencies, keep our own code quick to compile.
 [profile.dev]
