@@ -7,9 +7,10 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane";
   };
 
-  outputs = { self, nixpkgs, rust-overlay }:
+  outputs = { self, nixpkgs, rust-overlay, crane }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -30,6 +31,50 @@
         libxi
         libxrandr
       ];
+
+      # Native (Nix) build of the game, for the laptop. Dependencies are built
+      # once in their own derivation, so a dev build recompiles only our code.
+      craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
+      envOr = name: default:
+        let v = builtins.getEnv name; in if v == "" then default else v;
+      gameCommon = {
+        pname = "tsb";
+        version = "0.1.0";
+        src = craneLib.cleanCargoSource ./.;
+        strictDeps = true;
+        nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
+        inherit buildInputs;
+        cargoExtraArgs = "--locked -p tsb";
+      };
+      gameDeps = craneLib.buildDepsOnly gameCommon;
+      # Build number and change ID come from build-dev, which runs this with
+      # --impure. A pure build shows "dev" and "unknown".
+      tsbDev = craneLib.buildPackage (gameCommon // {
+        cargoArtifacts = gameDeps;
+        doCheck = false;
+        TSB_BUILD = envOr "TSB_BUILD" "dev";
+        TSB_CHANGE = envOr "TSB_CHANGE" "unknown";
+        # Vulkan, X11 and Wayland libraries are loaded at run time.
+        postInstall = ''
+          wrapProgram $out/bin/tsb \
+            --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath buildInputs}
+        '';
+      });
+
+      # Runs on the laptop, which has no copy of the repo. It uses the
+      # laptop's own nix for `nix copy`.
+      play = pkgs.writeShellApplication {
+        name = "play";
+        excludeShellChecks = [ "SC2029" ];
+        runtimeInputs = with pkgs; [ coreutils openssh procps ];
+        text = builtins.readFile ./scripts/play.sh;
+      };
+
+      buildDev = pkgs.writeShellApplication {
+        name = "build-dev";
+        runtimeInputs = [ pkgs.coreutils ]; # nix and jj: the system ones
+        text = builtins.readFile ./scripts/build-dev.sh;
+      };
 
       checkBinary = pkgs.writeShellApplication {
         name = "check-binary";
@@ -63,10 +108,18 @@
     in
     {
       apps.${system} = {
+        build-dev = app buildDev;
         build-deck = app buildDeck;
+        play = app play;
         deploy-deck = app deployDeck;
         fetch-sniper = app fetchSniper;
         check-binary = app checkBinary;
+      };
+
+      packages.${system} = {
+        tsb-dev = tsbDev;
+        inherit play;
+        default = tsbDev;
       };
 
       devShells.${system}.default = pkgs.mkShell {
