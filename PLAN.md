@@ -284,7 +284,7 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 - [ ] `nix run .#build-deck` output passes the binary checks
 - [ ] Launches from Gaming Mode with sticks, triggers and audio working
 - [ ] Holds 60 fps at 1280x800 with 50 moving objects and one shadowed light
-- [ ] Steam button and overlay still work through the launcher
+- [ ] Steam button and overlay still work through the launcher. 2026-12-26: they work through the stand-in shell launcher (the Steam button opens the menu, exit works, and the … button opens Quick Settings). Re-check with the real launcher.
 - [x] Record which Steam Linux Runtime the shortcut uses, if any: **none**. The shortcut has no compatibility tool, so the game runs directly on the host SteamOS (3.8.10, glibc 2.41), under gamescope, with Vulkan via RADV. Checked 2026-12-26. The sniper build target stays as-is, as the safe floor.
 
 ### M1: Updates

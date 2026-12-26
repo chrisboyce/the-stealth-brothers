@@ -16,7 +16,7 @@ out="$root/dist/deck"
 mkdir -p "$cache/cargo" "$cache/target" "$out"
 
 TSB_BUILD="${TSB_BUILD:-dev}"
-TSB_CHANGE="${TSB_CHANGE:-$(jj log --no-graph -r @ -T 'change_id.short(8)' --ignore-working-copy)}"
+TSB_CHANGE="${TSB_CHANGE:-$(jj log --no-graph -r 'coalesce(@ ~ empty(), @-)' -T 'change_id.short(8)')}"
 export TSB_BUILD TSB_CHANGE
 
 podman run --rm --userns=keep-id \

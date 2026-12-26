@@ -1,15 +1,22 @@
 //! The Stealth Brothers: game entry point.
 
+mod beep;
+mod hud;
+mod player;
+mod scene;
+
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
+use bevy::window::{PresentMode, WindowResolution};
 
 /// Build number, injected at build time. Dev builds show "dev".
-const BUILD: &str = match option_env!("TSB_BUILD") {
+pub const BUILD: &str = match option_env!("TSB_BUILD") {
     Some(b) => b,
     None => "dev",
 };
 
 /// jj change ID of the source, injected at build time.
-const CHANGE: &str = match option_env!("TSB_CHANGE") {
+pub const CHANGE: &str = match option_env!("TSB_CHANGE") {
     Some(c) => c,
     None => "unknown",
 };
@@ -20,24 +27,15 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "The Stealth Brothers".into(),
+                // The Deck's native size. Ignore the guessed scale factor so
+                // one UI pixel is one screen pixel.
+                resolution: WindowResolution::new(1280, 800).with_scale_factor_override(1.0),
+                present_mode: PresentMode::AutoVsync,
                 ..default()
             }),
             ..default()
         }))
-        .insert_resource(ClearColor(Color::srgb(0.1, 0.12, 0.16)))
-        .add_systems(Startup, setup)
+        .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .add_plugins((scene::plugin, player::plugin, hud::plugin, beep::plugin))
         .run();
-}
-
-fn setup(mut commands: Commands) {
-    commands.spawn(Camera2d);
-    commands.spawn((
-        Text::new(format!("The Stealth Brothers\nbuild {BUILD} · {CHANGE}")),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(12.0),
-            left: Val::Px(12.0),
-            ..default()
-        },
-    ));
 }
