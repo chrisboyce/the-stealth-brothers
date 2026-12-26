@@ -28,6 +28,14 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 - On the Deck, change only this game's own files (`~/.local/share/tsb/`) unless Chris agrees.
 - `fun-time`'s local hostname is `desktop`; refer to it as `fun-time`.
 
+## Flake apps
+
+- `nix run .#deploy-deck`: build in the sniper container and install on the Deck (fast iteration).
+- `nix run .#build-deck`: Deck build only, into `dist/deck/tsb/`, plus binary checks.
+- `nix run .#build-dev`: Nix build for the laptop. Signs it and updates `~/.local/state/tsb/latest-dev` (and `latest-play`).
+- `play` (laptop only): `play`, `play --watch`, `play --logs`, `--gfx default|noncompliant|gl`.
+- Deck logs: `~/.local/share/tsb/logs/last.log` (via `ssh steam-deck`). Laptop logs from `play --logs`: `~/.local/state/tsb/laptop-logs/`.
+
 ## Decisions
 
 - jj is the exception to "tools come from the flake": use the system jj (0.24) and keep jj
