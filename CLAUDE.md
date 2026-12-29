@@ -23,14 +23,16 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 
 ## Machines
 
-- SSH names only: `steam-deck`, `fun-time`. Scripts use `ssh -o BatchMode=yes`. No addresses or key paths in the repo.
-- If the Deck does not answer, it is probably asleep: ask Chris to wake it.
-- On the Deck, change only this game's own files (`~/.local/share/tsb/`) unless Chris agrees.
+- SSH names only: `steam-deck` (Chris's, OLED), `fun-time`, and the friend's Deck (LCD). The friend's Deck's SSH name contains a real name, so it lives only in Chris's `~/.ssh/config`; never write it in the repo. Scripts use `ssh -o BatchMode=yes`. No addresses or key paths in the repo.
+- If a Deck does not answer, it is probably asleep: ask Chris to wake it.
+- On either Deck, change only this game's own files (`~/.local/share/tsb/`) unless Chris agrees.
 - `fun-time`'s local hostname is `desktop`; refer to it as `fun-time`.
 
 ## Flake apps
 
-- `nix run .#deploy-deck`: build in the sniper container and install on the Deck (fast iteration).
+- `nix run .#deploy-deck`: build in the sniper container and install on `steam-deck` (fast iteration).
+  For other Decks, give their SSH names: `nix run .#deploy-deck -- steam-deck <friend's Deck>`. It also writes
+  `tsb.desktop` if missing; add the game to Steam once with `steamos-add-to-steam ~/.local/share/tsb/tsb.desktop`.
 - `nix run .#build-deck`: Deck build only, into `dist/deck/tsb/`, plus binary checks.
 - `nix run .#build-dev`: Nix build for the laptop. Signs it and updates `~/.local/state/tsb/latest-dev` (and `latest-play`).
 - `play` (laptop only): `play`, `play --watch`, `play --logs`, `--gfx default|noncompliant|gl`.
