@@ -12,7 +12,7 @@ Handoff for the Claude Code session. Work through the milestones in order. Do no
 - One person can play alone. The other can join a game already in progress.
 - Built for two friends on Steam Decks. No matchmaking and no public lobbies.
 - Two players is an expectation, not a rule. Store players in a list, identify them by ID, and never assume "the other player". Test and tune with two only; do not build UI or features for more.
-- The Steam Deck is the only target. The X230 laptop is a temporary test machine and must never limit the design.
+- The Steam Deck is the only target.
 - Added to Steam as a non-Steam game and launched from Gaming Mode.
 - Updates itself. After the first install, nobody should need Desktop Mode.
 
@@ -106,7 +106,7 @@ This keeps controls instant without prediction and rollback. It works because th
 
 Each device has a permanent iroh key, so its ID never changes, even when its IP address does. Chris creates everything once on `fun-time` with `nix run .#provision`:
 
-1. Generate a key for each device: Chris's Deck, the friend's Deck, the laptop and the `fun-time` bot.
+1. Generate a key for each device: Chris's Deck, the friend's Deck and the `fun-time` bot.
 2. Write one setup bundle per device, containing the installer, that device's own `identity.key`, and a `peers.toml` listing the names and IDs of the others.
 3. Save the bundles outside the repo, in `~/.config/tsb/provision/`. The command must refuse to write inside the repo.
 
@@ -194,65 +194,33 @@ The verification key is public by nature and has to be in the binary. To keep it
 | Machine | Role |
 |---|---|
 | `fun-time` | Headless workstation. Holds the repo and does all editing, builds, tests, bots, provisioning and releases |
-| `x230-laptop` | The screen in front of Chris. Runs builds as the second player until the other Deck turns up |
-| Steam Deck | The real target |
+| `steam-deck` | Chris's Deck (OLED). The real target |
+| Friend's Deck | LCD model. The real target, and the second player |
 
 ### SSH access (already set up by Chris)
 
 | From | To | Command |
 |---|---|---|
-| `fun-time` | Deck | `ssh steam-deck` |
-| `x230-laptop` | Deck | `ssh steam-deck` |
-| `x230-laptop` | `fun-time` | `ssh fun-time`, using the key already unlocked in the SSH agent |
+| `fun-time` | Chris's Deck | `ssh steam-deck` |
+| `fun-time` | Friend's Deck | An SSH name kept only in Chris's `~/.ssh/config`, because it contains a real name |
 
-- Use only these names. Addresses live in `~/.ssh/config` on each machine and never go in the repo.
+- Use only these names. Addresses live in `~/.ssh/config` on `fun-time` and never go in the repo.
 - Use `ssh -o BatchMode=yes` in scripts, so a problem fails instead of waiting for a prompt.
 - If the agent has no key, ask Chris to run `ssh-add`. Never ask for, read or store a passphrase.
-- If the Deck does not answer, it is probably asleep. Ask Chris to wake it.
-- On the Deck, change only this game's own files unless Chris agrees.
-
-### Two Claude Code sessions, one repo
-
-- **Only the `fun-time` session edits code or uses jj.** This avoids conflicting changes.
-- The `x230-laptop` session fetches builds, runs them, and reports logs and screenshots.
-
-### Laptop: `play`
-
-The laptop pulls builds, so it needs no SSH server and the game opens on its own screen.
-
-- `play` asks `fun-time` for the latest good build, copies it over and starts it.
-- `play --watch` waits for each new build, then restarts the game with it.
-- `play --logs` copies the last run's log back to `fun-time`.
-
-How it works: `nix run .#build-dev` on `fun-time` builds the Nix package and, only on success, points a `latest-dev` link at it. `play` resolves that link over SSH, then runs `nix copy --from ssh://<host>`. That brings the libraries along and sends only what changed. Plain `scp` of the binary is not enough, because a Nix-built program needs its libraries from `/nix/store`.
-
-The laptop must also trust builds from `fun-time`: its Nix signing key goes in `trusted-public-keys`, and `build-dev` signs what it builds. Confirm this works before writing `play`; if the key is missing, create it on `fun-time` and give Chris the public half to add.
-
-The laptop has no copy of the repo, so `build-dev` also publishes `play` itself through a second link. The first run fetches it with `nix copy`.
+- If a Deck does not answer, it is probably asleep. Ask Chris to wake it.
+- On either Deck, change only this game's own files unless Chris agrees.
 
 ### Deck: `nix run .#deploy-deck`
 
-Builds the container version on `fun-time` and copies it over SSH into `versions/<build>`, using the same launcher and folder layout as real updates. The Steam shortcut never changes.
+Builds the container version on `fun-time` and copies it over SSH into `versions/<build>`, using the same launcher and folder layout as real updates. The Steam shortcut never changes. It installs on `steam-deck` unless given SSH names, such as `nix run .#deploy-deck -- steam-deck <friend's Deck>`.
 
 This is for fast iteration only. Milestone M1 must be tested with real GitHub releases.
 
 ### Rules
 
 - Scripts use the SSH names above. No addresses or key paths in the repo.
-- **Never build with `target-cpu=native` or `x86-64-v3`.** The X230's CPU lacks AVX2, so such a build would crash there. Use the default x86-64 target.
+- **Never build with `target-cpu=native` or `x86-64-v3`.** `native` would target `fun-time`'s CPU, not the Deck's. Use the default x86-64 target.
 - Every build shows its build number and jj change ID on screen, so it is obvious what is running.
-
-### X230 graphics: a quick try, then move on
-
-The HD 4000 may not work with Bevy's defaults. Spend at most 30 minutes on it. Appearance and frame rate do not matter. Run a stock Bevy 3D scene and stop at the first that works:
-
-1. Default settings.
-2. `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`, because wgpu hides Vulkan drivers that report no conformance version.
-3. `WGPU_BACKEND=gl WGPU_SETTINGS_PRIO=webgl2`. This needs a direct `wgpu` 30 dependency with the `gles` feature, enabled only in the laptop build.
-
-If one works, have `play` set it. If a later graphics feature breaks the laptop, turn that feature off there or drop the laptop. **Do not hold back the Deck version.**
-
-If none work, skip the laptop. Use the Deck plus a `--bot` player on `fun-time`.
 
 ## 8. Repo layout
 
@@ -267,19 +235,17 @@ crates/
 xtask/        # packaging, binary checks, signing
 ```
 
-Flake apps: `build-dev`, `build-deck`, `play`, `deploy-deck`, `provision`, `release`.
+Flake apps: `build-deck`, `deploy-deck`, `provision`, `release`.
 
 If Nix cannot see a newly created file, run `jj new` and retry. Do not switch to `path:.`, which copies `target/` into the store.
 
 ## 9. Milestones
 
-Only one Deck is to hand at the moment. Use the X230, or a `--bot` on `fun-time`, as the second player. Items marked **[2 Decks]** wait until Chris finds the second one and do not block the next milestone.
+Both Decks are to hand (since 2026-12-29). A `--bot` on `fun-time` can also stand in as the second player. Items marked **[2 Decks]** need both.
 
 ### M0: Runs on the Deck
 Build a first-person test scene with a gamepad-controlled camera and the build number on screen.
 
-- [ ] X230 graphics tried for up to 30 minutes, and the result recorded
-- [ ] If it works, `play` on the laptop fetches and starts the latest build
 - [x] `deploy-deck` puts a new build on the Deck with one command
 - [x] `nix run .#build-deck` output passes the binary checks (standard loader, no `/nix/store`, glibc 2.30; all needed libraries are SteamOS system libraries)
 - [x] Launches from Gaming Mode with sticks, triggers and audio working (Chris, Deck OLED, 2026-12-26)
@@ -341,8 +307,7 @@ One arena, one weapon, one vehicle and one enemy type, playable solo with drop-i
 - Before each commit: cargo fmt, cargo clippy -- -D warnings, cargo test.
 - Commit small, working steps with `jj commit -m`.
 - Solo play is hosting with no guest. Do not add an offline code path.
-- Edit code and use jj only on `fun-time`. The laptop session only runs builds and reports back.
+- Edit code and use jj only on `fun-time`.
 - Publish a release only when Chris asks.
-- Never tune code or graphics for the X230. The Deck is the target.
 - Do not upgrade Bevy or its companion crates without asking.
 ```
