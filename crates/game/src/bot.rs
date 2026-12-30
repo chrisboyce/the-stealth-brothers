@@ -37,11 +37,12 @@ enum Job {
 enum Habit {
     Walk,
     Drive,
+    Race,
     Gun,
     Ram,
 }
 
-const USAGE: &str = "usage: tsb --bot host|join [--drive|--gun|--ram] [--delay MS] \
+const USAGE: &str = "usage: tsb --bot host|join [--drive|--race|--gun|--ram] [--delay MS] \
      [--relay-only|--same-network] [--protocol N]";
 
 pub fn run(args: &[String]) -> Result<AppExit, String> {
@@ -61,6 +62,7 @@ pub fn run(args: &[String]) -> Result<AppExit, String> {
     };
     let habit = match () {
         _ if has("--drive") => Habit::Drive,
+        _ if has("--race") => Habit::Race,
         _ if has("--gun") => Habit::Gun,
         _ if has("--ram") => Habit::Ram,
         _ => Habit::Walk,
@@ -153,7 +155,7 @@ fn take_seat(
     *next = time.elapsed_secs() + 1.0;
     let take = |car: &Car, seat| SeatRequest::Take { car: car.id, seat };
     let wish = match (*habit, seat.0) {
-        (Habit::Drive, None) => cars
+        (Habit::Drive | Habit::Race, None) => cars
             .iter()
             .find(|c| c.id == 0 && c.driver.is_none())
             .map(|c| take(c, Seat::Driver)),
@@ -190,6 +192,9 @@ fn drive(
     match *habit {
         Habit::Drive if car.gunner.is_some() => {
             input.0 = autopilot::follow_track(at, velocity.0);
+        }
+        Habit::Race if car.gunner.is_some() => {
+            input.0 = autopilot::race_track(at, velocity.0);
         }
         Habit::Ram => {
             let Some((_, _, other, speed)) =

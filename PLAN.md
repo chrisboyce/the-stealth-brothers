@@ -313,9 +313,9 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 This is the biggest gameplay risk, so prove it before making content.
 
 - [x] One vehicle that is fun to drive alone (Chris, on the Deck, 2026-12-30: "Driving and sliding all feel fun and responsive")
-- [ ] Both players can enter, exit, drive and shoot from it
-- [ ] Gunner aim is steady at top speed with 100 ms of added latency
-- [ ] Ramming each other looks acceptable on both screens
+- [x] Both players can enter, exit, drive and shoot from it (Chris, on both Decks, same Wi-Fi, 2026-12-30)
+- [x] Gunner aim is steady at top speed with 100 ms of added latency (Chris, on the Deck, 2026-12-30: a bot drove at up to 30 m/s of the car's 32, over jumps, holding back its updates 100 ms)
+- [x] Ramming each other looks acceptable on both screens (Chris, on both Decks, same Wi-Fi, 2026-12-30; not yet with a slow connection)
 
 How it works:
 
@@ -326,7 +326,7 @@ How it works:
 - Driving help ("full" or "a little" in the menu) keeps the car upright and out of spins. A flipped car rights itself after a second.
 - The car changed the protocol to version 2, so both Decks must be updated together.
 
-Measured so far. None of this passes the open checks:
+Measured on 2026-12-30:
 
 - On both Decks, same Wi-Fi, 2026-12-30: Chris saw no jitter on the other Deck's view of the car being driven around. No added latency.
 - Bots between the two Decks, 100 ms and jitter added to the driver's updates: stayed connected with 0% loss, up to 22 m/s, and the gunner bot kept targets down.

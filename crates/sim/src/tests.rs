@@ -135,6 +135,17 @@ fn it_is_quick_and_stops() {
 
 #[test]
 fn it_drives_around_the_track() {
+    laps(autopilot::follow_track);
+}
+
+#[test]
+fn it_races_around_the_track() {
+    let top = laps(autopilot::race_track);
+    assert!(top > 27.0, "only {top} m/s");
+}
+
+/// Drives two laps. Gives the top speed.
+fn laps(drive: fn(&Transform, Vec3) -> Pedals) -> f32 {
     let mut game = Game::at_the_wheel();
     game.put(
         course::track_point(0.1) + Vec3::Y,
@@ -144,9 +155,7 @@ fn it_drives_around_the_track() {
     let (mut turned, mut last, mut top, mut lowest_up) = (0.0f32, None::<f32>, 0.0f32, 1.0f32);
     let (mut air, mut far, mut laps) = (0, 0.0f32, Vec::new());
     for step in 0..(150.0 * STEPS) as u32 {
-        game.run(1.5 / STEPS as f32, |_, (at, v)| {
-            autopilot::follow_track(&at, v)
-        });
+        game.run(1.5 / STEPS as f32, |_, (at, v)| drive(&at, v));
         let (e, at, v) = game.car();
         let p = at.translation;
         let angle = p.z.atan2(p.x);
@@ -173,6 +182,7 @@ fn it_drives_around_the_track() {
     );
     assert!(laps.len() == 2, "only got {turned} rad round");
     assert!(lowest_up > 0.3, "rolled over");
+    top
 }
 
 #[test]
@@ -497,4 +507,90 @@ fn ramming_looks_the_same_enough_on_both_screens() {
         assert!(fastest < 40.0, "jumped at {fastest} m/s");
         assert!(apart < 0.3, "{apart} m apart in the end");
     }
+}
+
+/// Lowest a wheel gets above a ramp's surface, as drawn, where negative is inside.
+fn above_ramps(at: &Transform) -> Option<f32> {
+    let mut least: Option<f32> = None;
+    for ramp in course::ramps() {
+        for (x, z) in [(-0.8, -1.4), (0.8, -1.4), (-0.8, 1.4), (0.8, 1.4)] {
+            let wheel = *at * Vec3::new(x, -RIDE_HEIGHT, z);
+            let p = ramp.at.to_matrix().inverse().transform_point3(wheel);
+            let (w, h, l) = (ramp.size.x / 2.0, ramp.size.y, ramp.size.z / 2.0);
+            if p.x.abs() < w && p.z.abs() < l {
+                let up = p.y - h * (l - p.z) / (2.0 * l);
+                least = Some(least.map_or(up, |l: f32| l.min(up)));
+            }
+        }
+    }
+    least
+}
+
+/// Who drives a car changes, and it still goes over the ramps, on both screens.
+fn over_the_ramps(drivers: &[usize], race: bool, held_back: bool) {
+    let mut two = Two::new(4);
+    if held_back {
+        two.pair.link.latency = Duration::from_millis(20);
+        two.app(1).insert_resource(SendDelay {
+            base: Duration::from_millis(100),
+            jitter: Duration::from_millis(20),
+        });
+    }
+    for (n, &driver) in drivers.iter().enumerate() {
+        if n > 0 {
+            for d in 0..2 {
+                two.app(d).world_mut().write_message(SeatRequest::Leave);
+            }
+            two.until(|t| {
+                (0..2).all(|d| {
+                    let car = t.cars(d)[0].0;
+                    car.driver.is_none() && car.gunner.is_none()
+                })
+            });
+        }
+        two.take(driver, 0, Seat::Driver);
+        two.take(1 - driver, 0, Seat::Gunner);
+        let start = course::track_point(3.2) + Vec3::Y;
+        let ahead = course::track_point(3.3) - course::track_point(3.2);
+        let turn = Transform::default().looking_to(ahead, Vec3::Y).rotation;
+        two.put(0, start, turn);
+        let (mut least, mut frames) = ([f32::MAX; 2], [0; 2]);
+        for frame in 0..60 * 5 {
+            let (_, at, v) = two.cars(driver)[0];
+            let pedals = if race {
+                autopilot::race_track(&at, v)
+            } else {
+                autopilot::follow_track(&at, v)
+            };
+            two.hands(driver, pedals);
+            two.step();
+            // `put` moves the car in one go, and that is drawn as a glide.
+            if frame < 60 {
+                continue;
+            }
+            for d in 0..2 {
+                if let Some(up) = above_ramps(&two.cars(d)[0].1) {
+                    least[d] = least[d].min(up);
+                    frames[d] += 1;
+                }
+            }
+        }
+        println!(
+            "race {race}, held back {held_back}, driver {driver}: {frames:?} frames over ramps, lowest wheel {least:.2?} m"
+        );
+        for d in 0..2 {
+            assert!(frames[d] > 5, "missed the ramp");
+            assert!(least[d] > -0.45, "{} m inside the ramp", -least[d]);
+        }
+    }
+}
+
+#[test]
+fn a_car_goes_over_the_ramps_whoever_drives() {
+    over_the_ramps(&[0, 1, 0, 1], false, false);
+}
+
+#[test]
+fn a_fast_car_with_late_news_goes_over_the_ramps() {
+    over_the_ramps(&[0, 1, 0, 1], true, true);
 }

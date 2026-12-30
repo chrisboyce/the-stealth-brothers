@@ -18,6 +18,29 @@ pub fn follow_track(at: &Transform, velocity: Vec3) -> Pedals {
     drive_to(at, velocity, goal, (28.0 - bend * 26.0).max(11.0))
 }
 
+/// Like `follow_track`, but as fast as the car can take it.
+pub fn race_track(at: &Transform, velocity: Vec3) -> Pedals {
+    const STEP: f32 = 8.0;
+    const CORNERING: f32 = 13.0;
+    const BRAKING: f32 = 7.0;
+    let speed = velocity.length();
+    let (x, z) = (at.translation.x, at.translation.z);
+    let (angle, round) = (z.atan2(x), x.hypot(z).max(40.0));
+    let point = |metres: f32| course::track_point(angle + metres / round).with_y(0.0);
+    // The bend that needs the most braking, near or far.
+    let safe = (0..9)
+        .map(|i| {
+            let metres = i as f32 * STEP;
+            let [a, b, c] = [0.0, 1.0, 2.0].map(|n| point(metres + n * STEP));
+            let bend = (b - a).angle_between(c - b) / a.distance(b);
+            (CORNERING / bend.max(0.001) + 2.0 * BRAKING * metres).sqrt()
+        })
+        .fold(f32::MAX, f32::min);
+    let goal = course::track_point(angle + (6.0 + speed * 0.5) / round);
+    // Asks for more than the car can do, to keep the gas down on straights.
+    drive_to(at, velocity, goal, safe.min(40.0))
+}
+
 /// Heads for a point at about this speed.
 pub fn drive_to(at: &Transform, velocity: Vec3, goal: Vec3, speed: f32) -> Pedals {
     let to = at.rotation.inverse() * (goal - at.translation);
