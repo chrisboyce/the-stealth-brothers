@@ -303,7 +303,7 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 - [x] Works on the same Wi-Fi (Chris, 2026-12-30: direct, ping 18 ms median)
 - [ ] Works with the Deck on a phone hotspot and the other player on home internet
 - [ ] **[2 Decks]** Works between the two real homes
-- [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. Timeouts changed since; to be repeated.
+- [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. With 15-second timeouts, two headless players on the Decks (not a pass, nobody played) lost the connection 3 times in 15 minutes: 5 steady minutes at 200 ms, later minutes with up to 4 s median ping. The same pair on direct Wi-Fi held 6 ms with no loss for 3 minutes. Repeat on a better internet connection.
 - [x] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds (Chris, 2026-12-30: 2 and 5 seconds by the logs)
 - [ ] Join a solo game in progress, leave, and rejoin
 - [ ] Mismatched versions show "Update needed"
