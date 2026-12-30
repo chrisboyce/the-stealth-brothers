@@ -252,6 +252,9 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 - [x] Holds 60 fps at 1280x800 with 50 moving objects and one shadowed light (Chris, 2026-12-26; vsync on, Deck frame limit 60). Note: the OLED panel runs at 90 Hz; a lower frame limit set in Steam caps the game regardless
 - [x] Steam button and overlay still work through the launcher (Chris, 2026-12-26, real static launcher; state.json counter reset to 0 after 10 s)
 - [x] Record which Steam Linux Runtime the shortcut uses, if any: **none**. The shortcut has no compatibility tool, so the game runs directly on the host SteamOS (3.8.10, glibc 2.41), under gamescope, with Vulkan via RADV. Checked 2026-12-26. The sniper build target stays as-is, as the safe floor.
+- [x] Friend's Deck (LCD, SteamOS 3.9.10): shows under Non-Steam, controls and audio work, 60 fps (Chris, 2026-12-29; state.json counter reset to 0)
+- [ ] Friend's Deck: Steam button and overlay work, then back to the game
+- [ ] Chris's Deck: still launches and plays after its update to SteamOS 3.9.10
 
 ### M1: Updates
 - [ ] Update from build 1 to 2 without leaving Gaming Mode
