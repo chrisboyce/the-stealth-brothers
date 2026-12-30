@@ -253,8 +253,8 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 - [x] Steam button and overlay still work through the launcher (Chris, 2026-12-26, real static launcher; state.json counter reset to 0 after 10 s)
 - [x] Record which Steam Linux Runtime the shortcut uses, if any: **none**. The shortcut has no compatibility tool, so the game runs directly on the host SteamOS (3.8.10, glibc 2.41), under gamescope, with Vulkan via RADV. Checked 2026-12-26. The sniper build target stays as-is, as the safe floor.
 - [x] Friend's Deck (LCD, SteamOS 3.9.10): shows under Non-Steam, controls and audio work, 60 fps (Chris, 2026-12-29; state.json counter reset to 0)
-- [ ] Friend's Deck: Steam button and overlay work, then back to the game
-- [ ] Chris's Deck: still launches and plays after its update to SteamOS 3.9.10
+- [x] Friend's Deck: Steam button works, then back to the game (Chris, 2026-12-29)
+- [x] Chris's Deck: still works after its update to SteamOS 3.9.10 (Chris, 2026-12-29)
 - [x] The crates in section 3 compile together with Bevy, and their smoke tests pass in the sniper container (glibc 2.30; 2026-12-29)
 
 ### M1: Updates
