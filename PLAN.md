@@ -126,7 +126,7 @@ A one-time pairing code could replace this later, but do not build it now.
 This is the only Desktop Mode step. Chris has the second Deck, so he can do this before handing it over.
 
 - The bundle has one double-clickable installer. It copies the files, installs the keys and adds the game to Steam.
-- SteamOS may provide `steamos-add-to-steam` for that last part; verify it on the Deck. Otherwise, document the manual "Add a Non-Steam Game" step with screenshots.
+- Use SteamOS's `steamos-add-to-steam` with `tsb.desktop` for that last part. It added the shortcut on the friend's Deck (SteamOS 3.9.10, 2026-12-29), run over SSH with Steam open in Gaming Mode. As a fallback, document the manual "Add a Non-Steam Game" step with screenshots.
 - Running it twice must be safe and must keep existing saves.
 
 ### No Steam invites
