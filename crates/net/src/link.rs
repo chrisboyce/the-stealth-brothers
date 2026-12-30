@@ -33,6 +33,9 @@ const PROBE_EVERY: Duration = Duration::from_secs(3);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
 /// iroh ends an attempt by itself; this covers one that hangs.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
+/// An attempt older than this starts over when the host turns out to be awake:
+/// it has been waiting longer and longer between tries.
+const STALE_DIAL: Duration = Duration::from_secs(3);
 const REDIAL_AFTER: Duration = Duration::from_millis(500);
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
 
@@ -165,6 +168,8 @@ pub struct Net {
     /// When `Joining` or `Reconnecting` started.
     since: Instant,
     next_dial: Instant,
+    /// The host of the game being dialled has just asked something.
+    host_awake: bool,
     reopen_at: Instant,
 }
 
@@ -193,6 +198,7 @@ impl Net {
             })),
             since: now,
             next_dial: now,
+            host_awake: false,
             reopen_at: now,
             options,
         }
@@ -295,6 +301,7 @@ impl Plugin for LinkPlugin {
                 Update,
                 (
                     after_a_gap,
+                    drop_silent,
                     commands,
                     keep_endpoint_open,
                     serve,
@@ -318,7 +325,8 @@ struct Hangup<'w, 's> {
 }
 
 impl Hangup<'_, '_> {
-    fn all(&mut self, reason: &str) {
+    fn all(&mut self, net: &Net, reason: &str) {
+        net.sign.lock().unwrap().hang_up(reason);
         for session in &self.sessions {
             self.commands.trigger(Disconnect::new(session, reason));
         }
@@ -339,13 +347,13 @@ fn commands(
                 net.enter(Phase::Hosting);
             }
             NetCommand::Join(peer) if peer < net.peers.len() && net.phase.host().is_none() => {
-                hangup.all(LEFT);
+                hangup.all(&net, LEFT);
                 net.notice = None;
                 net.next_dial = now;
                 net.enter(Phase::Joining { peer });
             }
             NetCommand::Leave => {
-                hangup.all(LEFT);
+                hangup.all(&net, LEFT);
                 net.notice = None;
                 net.enter(Phase::Menu);
             }
@@ -353,7 +361,7 @@ fn commands(
                 // Only the endpoint closes; a game goes on once it is back.
                 if let Reach::Internet { relay_only: r } = &mut net.options.reach {
                     *r = relay_only;
-                    hangup.all(REDIAL);
+                    hangup.all(&net, REDIAL);
                     for e in &endpoints {
                         hangup.commands.entity(e).despawn();
                     }
@@ -471,8 +479,13 @@ fn dial(
     dials: Query<(Entity, &Dial, Has<Session>)>,
 ) {
     let now = Instant::now();
+    let patience = if std::mem::take(&mut net.host_awake) {
+        STALE_DIAL
+    } else {
+        DIAL_TIMEOUT
+    };
     for (session, dial, connected) in &dials {
-        if !connected && now > dial.started + DIAL_TIMEOUT {
+        if !connected && now > dial.started + patience {
             commands.entity(session).despawn();
         }
     }
@@ -568,13 +581,35 @@ fn after_a_gap(
         let raw = endpoint.raw().clone();
         runtime.spawn_on_self(async move { raw.network_change().await });
     }
-    hangup.all(REDIAL);
+    hangup.all(&net, REDIAL);
     let now = Instant::now();
     net.since = now;
     for peer in &mut net.peers {
         peer.status = None;
         peer.asking = None;
         peer.next = now;
+    }
+}
+
+/// Both ends send all the time, so silence means the connection is dead. iroh
+/// can keep one open past its idle timeout while it looks for another path.
+fn drop_silent(
+    mut commands: Commands,
+    sessions: Query<(Entity, &Session)>,
+    mut heard: Local<HashMap<Entity, (usize, Instant)>>,
+) {
+    let now = Instant::now();
+    heard.retain(|e, _| sessions.contains(*e));
+    for (entity, session) in &sessions {
+        let received = session.stats.packets_recv.0;
+        let last = heard.entry(entity).or_insert((received, now));
+        if last.0 != received {
+            *last = (received, now);
+        } else if now > last.1 + IDLE_TIMEOUT {
+            info!("net: a connection has gone silent");
+            last.1 = now;
+            commands.trigger(Disconnect::new(entity, REDIAL));
+        }
     }
 }
 
@@ -596,6 +631,10 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
         let mut sign = net.sign.lock().unwrap();
         (std::mem::take(&mut sign.knocks), sign.guests.clone())
     };
+    let host = net.phase.host().map(|p| net.peers[p].id);
+    if host.is_some_and(|id| knocks.contains(&id)) {
+        net.host_awake = true;
+    }
     for peer in &mut net.peers {
         // Whoever asks is awake and in reach.
         if peer.status.is_none() && knocks.contains(&peer.id) {
@@ -716,7 +755,7 @@ fn say_goodbye(
     mut goodbyes: Local<Vec<mpsc::Receiver<()>>>,
 ) {
     net.sign.lock().unwrap().playing = false;
-    hangup.all(LEFT);
+    hangup.all(&net, LEFT);
     for endpoint in &endpoints {
         let (tx, rx) = mpsc::channel();
         let raw = endpoint.raw().clone();

@@ -61,12 +61,12 @@ fn work(job: Res<Job>, net: Res<Net>, mut requests: MessageWriter<NetCommand>) {
 }
 
 fn walk(time: Res<Time<Real>>, mut view: ResMut<MyView>) {
-    const RADIUS: f32 = 4.0;
-    const SPEED: f32 = 3.0;
+    const RADIUS: f32 = 2.0;
+    const SPEED: f32 = 2.0;
     let angle = time.elapsed_secs() * SPEED / RADIUS;
     let out = Vec3::new(angle.cos(), 0.0, -angle.sin());
     view.0 = View {
-        position: out * RADIUS + Vec3::new(0.0, crate::player::EYE_HEIGHT, 14.0),
+        position: out * RADIUS + Vec3::new(0.0, crate::player::EYE_HEIGHT, 21.0),
         yaw: angle,
         pitch: 0.0,
     };

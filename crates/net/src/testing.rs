@@ -63,7 +63,10 @@ impl BadLink {
         }
         for (at, end, packet) in std::mem::take(&mut self.travelling) {
             match &mut ends[end] {
-                Some(session) if at <= now => session.recv.push(packet),
+                Some(session) if at <= now => {
+                    session.stats.packets_recv += 1;
+                    session.recv.push(packet);
+                }
                 Some(_) => self.travelling.push((at, end, packet)),
                 None => {}
             }

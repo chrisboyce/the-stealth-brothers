@@ -9,7 +9,7 @@ use iroh::{
     EndpointId,
     endpoint::{
         AfterHandshakeOutcome, ApplicationClose, ConnectError, ConnectingError, Connection,
-        ConnectionError, EndpointHooks, Side, VarInt,
+        ConnectionError, EndpointHooks, Side, VarInt, WeakConnectionHandle,
     },
 };
 use std::sync::{Arc, Mutex};
@@ -68,11 +68,28 @@ pub struct Sign {
     pub max_guests: usize,
     /// Peers that asked since the game last looked. Whoever asks is awake.
     pub knocks: Vec<EndpointId>,
+    /// Live game connections, both ways, so that `hang_up` can close them.
+    pub(crate) connections: Vec<WeakConnectionHandle>,
     /// How often anyone asked.
     pub questions: usize,
 }
 
 impl Sign {
+    /// Close every game connection with a reason. aeronet does so too, but it
+    /// often drops the connection first, and then the reason never leaves.
+    pub fn hang_up(&mut self, reason: &str) {
+        for connection in self.connections.drain(..) {
+            if let Some(connection) = connection.upgrade() {
+                connection.close(VarInt::from_u32(0), reason.as_bytes());
+            }
+        }
+    }
+
+    fn remember(&mut self, connection: &Connection) {
+        self.connections.retain(|c| c.upgrade().is_some());
+        self.connections.push(connection.weak_handle());
+    }
+
     /// Someone who is already in the list is coming back, and has a place.
     pub fn has_room_for(&self, id: &EndpointId) -> bool {
         self.guests.iter().filter(|g| *g != id).count() < self.max_guests
@@ -88,6 +105,9 @@ pub struct Door {
 impl EndpointHooks for Door {
     async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
         if conn.side() == Side::Client {
+            if conn.alpn() != PRESENCE_ALPN {
+                self.sign.lock().unwrap().remember(conn);
+            }
             return AfterHandshakeOutcome::Accept;
         }
         let id = conn.remote_id();
@@ -97,10 +117,11 @@ impl EndpointHooks for Door {
                 reason: b"refused".to_vec(),
             };
         }
+        let mut sign = self.sign.lock().unwrap();
         if conn.alpn() != PRESENCE_ALPN {
+            sign.remember(conn);
             return AfterHandshakeOutcome::Accept;
         }
-        let mut sign = self.sign.lock().unwrap();
         sign.questions += 1;
         if !sign.knocks.contains(&id) {
             sign.knocks.push(id);

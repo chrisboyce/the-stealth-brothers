@@ -376,4 +376,16 @@ fn players_move_smoothly_over_a_bad_link() {
         frames += 1;
     }
     assert!(frames > 50);
+
+    // Then nothing arrives any more. Neither side waits for iroh to notice.
+    let cut = Instant::now();
+    let connected = |app: &App, session| app.world().get::<Session>(session).is_some();
+    assert!(connected(&a, near) && connected(&b, far));
+    while connected(&a, near) || connected(&b, far) {
+        assert!(cut.elapsed() < Duration::from_secs(8), "still connected");
+        a.update();
+        b.update();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(cut.elapsed() > Duration::from_secs(5));
 }
