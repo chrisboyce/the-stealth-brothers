@@ -35,7 +35,8 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 - `nix run .#build-deck`: Deck build only, into `dist/deck/tsb/`, plus binary checks.
 - `nix run .#release`: test, build, package and sign into `dist/release/N`. Publishes only with `--publish`, which needs Chris's OK each time.
 - `nix run .#secret-scan`: check tracked files and commit messages. Private words are listed in `~/.config/tsb/private-words`.
-- `nix run .#xtask -- serve DIR [--kbps N]`: serve a packaged release locally for trials; put its address in `~/.local/share/tsb/update-url` on the test install.
+- `nix run .#xtask -- serve DIR [--kbps N] [--lan]`: serve a packaged release for trials; put its address in `~/.local/share/tsb/update-url` on the test install, and remove it afterwards.
+  Give trial builds that should be rolled back a number no release will use (900 and up): a Deck never takes a build number it has rolled back.
 - Deck logs: `~/.local/share/tsb/logs/last.log` on each Deck.
 
 ## Decisions

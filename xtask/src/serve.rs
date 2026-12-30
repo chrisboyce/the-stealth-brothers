@@ -1,6 +1,6 @@
 //! Serve a packaged release for trials, optionally slowly enough to cut the
-//! connection part-way. Listens on this machine only; to reach a Deck, use an
-//! SSH reverse tunnel.
+//! connection part-way. Listens on this machine only, unless given `--lan` so
+//! that a Deck on the same network can reach it.
 
 use crate::{Result, USAGE, option};
 use std::fs;
@@ -13,8 +13,13 @@ pub fn run(args: &[String]) -> Result<()> {
     let dir = PathBuf::from(args.first().ok_or(USAGE)?);
     let port: u16 = option(args, "--port").unwrap_or("8017").parse()?;
     let kbps: Option<usize> = option(args, "--kbps").map(str::parse).transpose()?;
-    let listener = TcpListener::bind(("localhost", port))?;
-    println!("serving {} on http://localhost:{port}", dir.display());
+    let host = if args.iter().any(|a| a == "--lan") {
+        "0.0.0.0"
+    } else {
+        "localhost"
+    };
+    let listener = TcpListener::bind((host, port))?;
+    println!("serving {} on {host}, port {port}", dir.display());
     for stream in listener.incoming().flatten() {
         let dir = dir.clone();
         std::thread::spawn(move || {

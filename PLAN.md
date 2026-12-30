@@ -274,11 +274,11 @@ Built on 2026-12-29. On `fun-time`, with the Deck binaries and a local server: b
 
 - [ ] Update from build 1 to 2 without leaving Gaming Mode
 - [ ] A build that crashes on start rolls back by itself
-- [ ] Altered archive, altered manifest and older build are all rejected
-- [ ] Airplane mode still launches the game
+- [ ] Altered archive, altered manifest and older build are all rejected (automated tests pass; Deck run still to do)
+- [ ] Airplane mode still launches the game (passed on the friend's Deck, 2026-12-29)
 - [ ] Losing Wi-Fi or power mid-download leaves the game playable
 - [ ] The Deck updates from a real GitHub release
-- [ ] **[2 Decks]** The friend's Deck does the same
+- [x] **[2 Decks]** The friend's Deck does the same (Chris, 2026-12-29: build 1 to 2 from the GitHub release, without leaving Gaming Mode; controls and Steam button work after the restart)
 
 ### M2: Networking
 One capsule per player in the test scene, with ping, packet loss and direct/relayed shown on screen. Never show IDs or addresses.

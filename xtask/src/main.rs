@@ -12,8 +12,9 @@ const USAGE: &str = "usage:
   xtask pubkey                         print the public half, for the game build
   xtask package --build N --revision REV --dir DIR --out DIR
                                        archive DIR, then write and sign the manifest
-  xtask serve DIR [--port N] [--kbps N]
-                                       serve a packaged release on this machine only";
+  xtask serve DIR [--port N] [--kbps N] [--lan]
+                                       serve a packaged release on this machine, or on the
+                                       local network with --lan";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
