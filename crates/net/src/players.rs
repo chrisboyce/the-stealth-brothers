@@ -4,6 +4,7 @@
 use crate::MAX_PLAYERS;
 use crate::link::{Guest, LinkSystems, Net, Phase};
 use crate::motion::{Motion, View};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
 use bevy_replicon::prelude::*;
@@ -20,6 +21,10 @@ const CLOCK_MEMORY: usize = 10;
 const CLOCK_SLEW: f32 = 0.1;
 /// Set the clock at once when it is further off than this.
 const CLOCK_JUMP: f32 = 2.0;
+
+/// Keeps the list of players, in `Update`.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlayerSystems;
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Player {
@@ -91,7 +96,26 @@ pub struct Shown(pub View);
 
 /// On a guest's session, on the host: the player they are.
 #[derive(Component)]
-struct Controls(Entity);
+pub struct Controls(Entity);
+
+/// Tells the host which player sent a message.
+#[derive(SystemParam)]
+pub struct Senders<'w, 's> {
+    sessions: Query<'w, 's, &'static Controls>,
+    players: Query<'w, 's, (&'static Player, Has<LocalPlayer>)>,
+}
+
+impl Senders<'_, '_> {
+    pub fn player(&self, sender: ClientId) -> Option<u8> {
+        match sender {
+            ClientId::Server => self.players.iter().find(|p| p.1).map(|p| p.0.id),
+            ClientId::Client(session) => {
+                let Controls(player) = self.sessions.get(session).ok()?;
+                self.players.get(*player).ok().map(|p| p.0.id)
+            }
+        }
+    }
+}
 
 #[derive(Resource, Default)]
 struct MyId(Option<u8>);
@@ -118,7 +142,8 @@ pub fn plugin(app: &mut App) {
                 follow_others,
             )
                 .chain()
-                .after(LinkSystems),
+                .after(LinkSystems)
+                .in_set(PlayerSystems),
         )
         .add_systems(
             PostUpdate,
@@ -275,7 +300,7 @@ fn follow_others(
     let now = time.elapsed_secs_f64();
     for (entity, pose, motion) in &mut players {
         let Some(mut motion) = motion else {
-            commands.entity(entity).insert(Motion::default());
+            commands.entity(entity).insert(<Motion>::default());
             continue;
         };
         if pose.time_ms != 0 && (pose.is_changed() || motion.is_added()) {

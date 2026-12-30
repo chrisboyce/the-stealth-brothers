@@ -14,10 +14,20 @@ const MAX_EXTRAPOLATION: f64 = 0.1;
 const MAX_SLEW: f64 = 0.2;
 /// Set the playback clock at once when it is further off than this.
 const RESYNC: f64 = 0.3;
-/// A jump longer than this in one state is a teleport, not movement.
+/// A jump longer than this, plus what this speed covers in the time that
+/// passed, is a teleport and not movement.
 const TELEPORT: f32 = 5.0;
+const TOP_SPEED: f32 = 45.0;
 /// States kept, about two seconds of them.
 const KEEP: usize = 64;
+
+/// The state of something that moves.
+pub trait Moving: Copy + Send + Sync + 'static {
+    fn position(&self) -> Vec3;
+    /// The state `t` of the way to `to`, which is `seconds` later. `t` above 1
+    /// continues the movement.
+    fn blend(&self, to: &Self, t: f32, seconds: f32) -> Self;
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct View {
@@ -26,9 +36,12 @@ pub struct View {
     pub pitch: f32,
 }
 
-impl View {
-    /// `t` above 1 continues the movement.
-    fn blend(&self, to: &View, t: f32) -> View {
+impl Moving for View {
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    fn blend(&self, to: &View, t: f32, _seconds: f32) -> View {
         let turn = (to.yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
             - std::f32::consts::PI;
         View {
@@ -39,22 +52,32 @@ impl View {
     }
 }
 
-#[derive(Component, Debug, Default)]
-pub struct Motion {
+#[derive(Component, Debug)]
+pub struct Motion<T: Moving = View> {
     /// Sender's clock in seconds, local arrival time, state. Oldest first.
-    states: VecDeque<(f64, f64, View)>,
+    states: VecDeque<(f64, f64, T)>,
     /// When it was last drawn, and the sender's time drawn then.
     playing: Option<(f64, f64)>,
 }
 
-impl Motion {
-    pub fn push(&mut self, sent_ms: u32, now: f64, view: View) {
+impl<T: Moving> Default for Motion<T> {
+    fn default() -> Self {
+        Self {
+            states: VecDeque::new(),
+            playing: None,
+        }
+    }
+}
+
+impl<T: Moving> Motion<T> {
+    pub fn push(&mut self, sent_ms: u32, now: f64, view: T) {
         let sent = f64::from(sent_ms) / 1000.0;
         if let Some((newest, _, last)) = self.states.back() {
             if sent <= *newest {
                 return;
             }
-            if last.position.distance(view.position) > TELEPORT {
+            let reach = TELEPORT + TOP_SPEED * (sent - newest) as f32;
+            if last.position().distance(view.position()) > reach {
                 self.states.clear();
             }
         }
@@ -64,7 +87,7 @@ impl Motion {
         }
     }
 
-    pub fn sample(&mut self, now: f64) -> Option<View> {
+    pub fn sample(&mut self, now: f64) -> Option<T> {
         // The quickest recent trip tells how the sender's clock relates to ours.
         let offset = self
             .states
@@ -90,10 +113,9 @@ impl Motion {
             (i, _) => (&self.states[i - 1], &self.states[i]),
         };
         let time = time.min(to.0 + MAX_EXTRAPOLATION);
-        Some(
-            from.2
-                .blend(&to.2, ((time - from.0) / (to.0 - from.0)) as f32),
-        )
+        let seconds = to.0 - from.0;
+        let t = ((time - from.0) / seconds) as f32;
+        Some(from.2.blend(&to.2, t, seconds as f32))
     }
 }
 
@@ -169,7 +191,7 @@ mod tests {
             yaw: -3.0,
             ..default()
         };
-        let mid = from.blend(&to, 0.5).yaw;
+        let mid = from.blend(&to, 0.5, 1.0).yaw;
         assert!((mid.abs() - std::f32::consts::PI).abs() < 0.01, "{mid}");
     }
 

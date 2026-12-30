@@ -1,0 +1,522 @@
+//! Cars, the people in and around them, and what flies off them: dust, shots
+//! and sparks.
+
+use crate::model;
+use crate::player::{EYE_HEIGHT, Options};
+use crate::scene::Paint;
+use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::prelude::*;
+use std::time::Duration;
+use tsb_net::{LocalPlayer, MyView, Player, Shown, View};
+use tsb_sim::car::{RIDE_HEIGHT, WHEEL_RADIUS, WHEELS};
+use tsb_sim::range::ShotSystems;
+use tsb_sim::{Car, Fired, MySeat, Seat, ShotSeen, Wheels, course};
+
+const MAX_PUFFS: usize = 140;
+const TRACER_SPEED: f32 = 260.0;
+const TRACER_LENGTH: f32 = 5.0;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Shake>()
+        .add_message::<Shot>()
+        .add_message::<Impact>()
+        .add_systems(Startup, load)
+        .add_systems(
+            Update,
+            (
+                (dress_cars, dress_players),
+                (turn_wheels, aim_guns, seat_players),
+                (see_shots, feel_impacts),
+                (throw_dust, fly, drift, calm_down),
+            )
+                .chain()
+                .after(ShotSystems),
+        );
+}
+
+/// How much the camera shakes, from 0 to about 1.
+#[derive(Resource, Default)]
+pub struct Shake(pub f32);
+
+/// A shot, whoever fired it, for the eyes and ears.
+#[derive(Message, Clone, Copy)]
+pub struct Shot {
+    pub from: Vec3,
+    pub mine: bool,
+}
+
+/// A car hit something.
+#[derive(Message, Clone, Copy)]
+pub struct Impact {
+    pub at: Vec3,
+    /// The sudden change of speed, in metres per second.
+    pub strength: f32,
+}
+
+#[derive(Resource)]
+struct Look {
+    cars: [Handle<Mesh>; 2],
+    wheel: Handle<Mesh>,
+    gun: Handle<Mesh>,
+    puff: Handle<Mesh>,
+    tracer: Handle<Mesh>,
+    dust: [Handle<StandardMaterial>; 2],
+    glow: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+struct Wheel(usize, f32);
+
+#[derive(Component)]
+struct Gun;
+
+/// The two bodies of a player: on foot and in a car.
+#[derive(Component)]
+struct Figure {
+    seated: bool,
+}
+
+#[derive(Component)]
+struct Puff {
+    velocity: Vec3,
+    age: f32,
+    life: f32,
+    size: f32,
+}
+
+#[derive(Component)]
+struct Tracer {
+    to: Vec3,
+}
+
+fn load(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut rough = |hex| {
+        materials.add(StandardMaterial {
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
+            ..StandardMaterial::from(model::paint(hex))
+        })
+    };
+    let dust = [rough("c4b28c"), rough("9a9a6a")];
+    commands.insert_resource(Look {
+        cars: [
+            meshes.add(model::car(model::OLIVE, model::OLIVE_DARK)),
+            meshes.add(model::car(model::SAND, model::SAND_DARK)),
+        ],
+        wheel: meshes.add(model::wheel()),
+        gun: meshes.add(model::gun()),
+        puff: meshes.add(Sphere::new(1.0).mesh().ico(0).expect("few enough faces")),
+        tracer: meshes.add(Cuboid::new(0.05, 0.05, 1.0)),
+        dust,
+        glow: materials.add(StandardMaterial {
+            unlit: true,
+            ..StandardMaterial::from(model::paint("ffd27a"))
+        }),
+    });
+}
+
+fn dress_cars(
+    mut commands: Commands,
+    look: Res<Look>,
+    paint: Res<Paint>,
+    new: Query<(Entity, &Car), Added<Wheels>>,
+) {
+    let paint = MeshMaterial3d(paint.0.clone());
+    let ground = Vec3::NEG_Y * RIDE_HEIGHT;
+    for (entity, car) in &new {
+        let body = look.cars[usize::from(car.id) % 2].clone();
+        commands.entity(entity).with_children(|c| {
+            c.spawn((
+                Mesh3d(body),
+                paint.clone(),
+                Transform::from_translation(ground),
+            ));
+            c.spawn((
+                Gun,
+                Mesh3d(look.gun.clone()),
+                paint.clone(),
+                Transform::from_translation(ground + model::GUN),
+            ));
+            for (i, at) in WHEELS.into_iter().enumerate() {
+                c.spawn((
+                    Wheel(i, 0.0),
+                    Mesh3d(look.wheel.clone()),
+                    paint.clone(),
+                    Transform::from_translation(at),
+                ));
+            }
+        });
+    }
+}
+
+fn turn_wheels(
+    time: Res<Time>,
+    cars: Query<(&Wheels, &Children)>,
+    mut wheels: Query<(&mut Wheel, &mut Transform)>,
+) {
+    let dt = time.delta_secs();
+    for (car, children) in &cars {
+        for child in children {
+            let Ok((mut wheel, mut at)) = wheels.get_mut(*child) else {
+                continue;
+            };
+            let i = wheel.0;
+            wheel.1 = (wheel.1 - car.speed / WHEEL_RADIUS * dt) % std::f32::consts::TAU;
+            let lift = WHEELS[i].y + car.lift[i].clamp(-0.12, 0.4);
+            at.translation.y += (lift - at.translation.y) * (1.0 - (-30.0 * dt).exp());
+            let steer = if i < 2 { car.steer } else { 0.0 };
+            at.rotation = Quat::from_rotation_y(-steer) * Quat::from_rotation_x(wheel.1);
+        }
+    }
+}
+
+/// Where a player looks: their own view here, or what the network says.
+fn view_of(
+    id: u8,
+    players: &Query<(&Player, Option<&Shown>, Has<LocalPlayer>)>,
+    mine: &MyView,
+) -> Option<View> {
+    players.iter().find(|p| p.0.id == id).and_then(|p| match p {
+        (_, _, true) => Some(mine.0),
+        (_, shown, false) => shown.map(|s| s.0),
+    })
+}
+
+fn aim_guns(
+    time: Res<Time>,
+    view: Res<MyView>,
+    cars: Query<(&Car, &Transform, &Children)>,
+    players: Query<(&Player, Option<&Shown>, Has<LocalPlayer>)>,
+    mut guns: Query<&mut Transform, (With<Gun>, Without<Car>)>,
+) {
+    for (car, at, children) in &cars {
+        let view = car.shooter().and_then(|id| view_of(id, &players, &view));
+        let aim = view
+            .map(|v| at.rotation.inverse() * Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0));
+        for child in children {
+            if let Ok(mut gun) = guns.get_mut(*child) {
+                gun.rotation = match aim {
+                    Some(aim) => aim,
+                    // At rest, straight ahead.
+                    None => gun
+                        .rotation
+                        .slerp(Quat::IDENTITY, 1.0 - (-3.0 * time.delta_secs()).exp()),
+                };
+            }
+        }
+    }
+}
+
+fn dress_players(
+    mut commands: Commands,
+    paint: Res<Paint>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    new: Query<(Entity, &Player), Without<Dressed>>,
+) {
+    for (entity, player) in &new {
+        let vest = ["b5532e", "3f6f94", "8a6fae", "4d8a5b"][usize::from(player.id) % 4];
+        commands
+            .entity(entity)
+            .insert((Dressed, Transform::default(), Visibility::Hidden))
+            .with_children(|c| {
+                for seated in [false, true] {
+                    c.spawn((
+                        Figure { seated },
+                        Mesh3d(meshes.add(model::person(vest, seated))),
+                        MeshMaterial3d(paint.0.clone()),
+                        Visibility::Hidden,
+                    ));
+                }
+            });
+    }
+}
+
+#[derive(Component)]
+struct Dressed;
+
+fn seat_players(
+    options: Res<Options>,
+    mine: Res<MyView>,
+    cars: Query<(&Car, &Transform), Without<Player>>,
+    mut players: Query<
+        (
+            &Player,
+            Option<&Shown>,
+            Has<LocalPlayer>,
+            &mut Transform,
+            &mut Visibility,
+            &Children,
+        ),
+        With<Dressed>,
+    >,
+    mut figures: Query<(&Figure, &mut Visibility), Without<Player>>,
+) {
+    for (player, shown, me, mut at, mut visible, children) in &mut players {
+        let view = if me { Some(mine.0) } else { shown.map(|s| s.0) };
+        let car = cars
+            .iter()
+            .find_map(|(car, at)| Some((at, car.seat_of(player.id)?)));
+        // Your own body is only in the way, except from behind.
+        let seen =
+            view.is_some() && (!me || (options.chase && car.is_some_and(|c| c.1 == Seat::Driver)));
+        visible.set_if_neq(if seen {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+        for child in children {
+            if let Ok((figure, mut visible)) = figures.get_mut(*child) {
+                visible.set_if_neq(
+                    if figure.seated == car.is_some_and(|c| c.1 == Seat::Driver) {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                );
+            }
+        }
+        let Some(view) = view else { continue };
+        *at = match car {
+            None => Transform::from_translation(view.position - Vec3::Y * EYE_HEIGHT)
+                .with_rotation(Quat::from_rotation_y(view.yaw)),
+            Some((car, Seat::Driver)) => *car * Transform::from_xyz(-0.4, 0.22 - RIDE_HEIGHT, 0.24),
+            Some((car, Seat::Gunner)) => {
+                // Standing in the back, behind the gun.
+                let turn = Quat::from_rotation_y(view.yaw);
+                let gun = *car * (model::GUN - Vec3::Y * RIDE_HEIGHT);
+                let down = *car.up() * -(model::GUN.y - 1.15);
+                Transform::from_translation(gun + down + turn * Vec3::Z * 0.62).with_rotation(turn)
+            }
+        };
+    }
+}
+
+/// Turn shots, mine and others', into flashes and streaks.
+fn see_shots(
+    mut commands: Commands,
+    look: Res<Look>,
+    seat: Res<MySeat>,
+    view: Res<MyView>,
+    mut fired: MessageReader<Fired>,
+    mut seen: MessageReader<ShotSeen>,
+    cars: Query<(&Car, &Transform)>,
+    players: Query<(&Player, Option<&Shown>, Has<LocalPlayer>)>,
+    mut shots: MessageWriter<Shot>,
+    mut shake: ResMut<Shake>,
+    gamepads: Query<Entity, With<Gamepad>>,
+    mut rumble: MessageWriter<GamepadRumbleRequest>,
+) {
+    let mine = fired
+        .read()
+        .filter_map(|f| Some((seat.0?.1.id, f.to, f.hit, true)));
+    let others = seen.read().filter_map(|s| {
+        let (car, _) = cars.iter().find(|c| c.0.shooter() == Some(s.by))?;
+        Some((car.id, s.to, false, false))
+    });
+    for (id, to, hit, mine) in mine.chain(others).collect::<Vec<_>>() {
+        let Some((car, at)) = cars.iter().find(|c| c.0.id == id) else {
+            continue;
+        };
+        let Some(v) = car.shooter().and_then(|id| view_of(id, &players, &view)) else {
+            continue;
+        };
+        let aim = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0);
+        let from = *at * (model::GUN - Vec3::Y * RIDE_HEIGHT) + aim * model::MUZZLE;
+        shots.write(Shot { from, mine });
+        commands.spawn((
+            Tracer { to },
+            Mesh3d(look.tracer.clone()),
+            MeshMaterial3d(look.glow.clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+            Transform::from_translation(from)
+                .looking_at(to, Vec3::Y)
+                .with_scale(Vec3::new(1.0, 1.0, 0.01)),
+        ));
+        spawn_puff(
+            &mut commands,
+            &look,
+            true,
+            from,
+            at.forward() * 2.0,
+            0.05,
+            0.14,
+        );
+        for i in 0..3 {
+            let r =
+                |salt| course::random((to.x * 100.0) as i32 + i, (to.z * 100.0) as i32, salt) - 0.5;
+            let fling = Vec3::new(r(1) * 5.0, 2.0 + r(2) * 2.0, r(3) * 5.0);
+            spawn_puff(&mut commands, &look, hit, to, fling, 0.35, 0.12);
+        }
+        if mine {
+            shake.0 = shake.0.max(0.16);
+            for gamepad in &gamepads {
+                rumble.write(GamepadRumbleRequest::Add {
+                    duration: Duration::from_millis(50),
+                    intensity: GamepadRumbleIntensity::weak_motor(0.35),
+                    gamepad,
+                });
+            }
+        }
+    }
+}
+
+fn spawn_puff(
+    commands: &mut Commands,
+    look: &Look,
+    glow: bool,
+    at: Vec3,
+    velocity: Vec3,
+    life: f32,
+    size: f32,
+) {
+    let on_track = course::track_distance(at.x, at.z) < course::TRACK_HALF_WIDTH + 1.0
+        || at.x.hypot(at.z) < 25.0;
+    let material = if glow {
+        &look.glow
+    } else {
+        &look.dust[usize::from(!on_track)]
+    };
+    commands.spawn((
+        Puff {
+            velocity,
+            age: 0.0,
+            life,
+            size,
+        },
+        Mesh3d(look.puff.clone()),
+        MeshMaterial3d(material.clone()),
+        NotShadowCaster,
+        Transform::from_translation(at).with_scale(Vec3::splat(size * 0.5)),
+    ));
+}
+
+fn throw_dust(
+    mut commands: Commands,
+    time: Res<Time>,
+    look: Res<Look>,
+    cars: Query<(&Wheels, &Transform)>,
+    puffs: Query<(), With<Puff>>,
+    mut due: Local<f32>,
+    mut count: Local<i32>,
+) {
+    *due += time.delta_secs();
+    if *due < 1.0 / 30.0 {
+        return;
+    }
+    *due = 0.0;
+    let mut room = MAX_PUFFS.saturating_sub(puffs.iter().len());
+    for (wheels, at) in &cars {
+        for i in 2..4 {
+            *count += 1;
+            let r = |salt| course::random(*count, i, salt);
+            let amount = ((wheels.speed.abs() - 6.0) / 26.0).max(0.0) + wheels.slip * 0.9;
+            if !wheels.grounded[i as usize] || r(0) > amount || room == 0 {
+                continue;
+            }
+            room -= 1;
+            let fling = Vec3::new(r(1) - 0.5, 0.7 + r(2) * 0.9, r(3) - 0.5) * 1.6;
+            let push = at.back() * wheels.speed * 0.08;
+            let from = wheels.contact[i as usize] + Vec3::Y * 0.1;
+            let size = 0.14 + 0.26 * r(4);
+            spawn_puff(
+                &mut commands,
+                &look,
+                false,
+                from,
+                fling + push,
+                0.7 + r(5) * 0.6,
+                size,
+            );
+        }
+    }
+}
+
+fn drift(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut puffs: Query<(Entity, &mut Puff, &mut Transform)>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut puff, mut at) in &mut puffs {
+        puff.age += dt;
+        let t = puff.age / puff.life;
+        if t >= 1.0 {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        at.translation += puff.velocity * dt;
+        puff.velocity *= (-1.8 * dt).exp();
+        // Grows quickly, then shrinks away.
+        let size = if t < 0.3 {
+            0.5 + t / 0.6
+        } else {
+            1.0 - ((t - 0.3) / 0.7).powi(2)
+        };
+        at.scale = Vec3::splat((puff.size * size).max(0.001));
+        at.rotate_y(dt);
+    }
+}
+
+fn fly(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut tracers: Query<(Entity, &Tracer, &mut Transform)>,
+) {
+    let step = TRACER_SPEED * time.delta_secs();
+    for (entity, tracer, mut at) in &mut tracers {
+        let left = tracer.to - at.translation;
+        if left.length() <= step {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        at.translation += left.normalize() * step;
+        at.scale.z = TRACER_LENGTH.min(left.length());
+    }
+}
+
+/// Bumps and crashes, from sudden changes of a car's speed.
+fn feel_impacts(
+    seat: Res<MySeat>,
+    cars: Query<(Entity, &avian3d::prelude::LinearVelocity, &Transform), With<Car>>,
+    mut before: Local<bevy::platform::collections::HashMap<Entity, Vec3>>,
+    mut impacts: MessageWriter<Impact>,
+    mut shake: ResMut<Shake>,
+    gamepads: Query<Entity, With<Gamepad>>,
+    mut rumble: MessageWriter<GamepadRumbleRequest>,
+) {
+    before.retain(|e, _| cars.contains(*e));
+    for (entity, velocity, at) in &cars {
+        let Some(last) = before.insert(entity, velocity.0) else {
+            continue;
+        };
+        let strength = last.distance(velocity.0);
+        if strength < 2.2 {
+            continue;
+        }
+        impacts.write(Impact {
+            at: at.translation,
+            strength,
+        });
+        if seat.0.is_some_and(|s| s.0 == entity) {
+            let hard = (strength / 12.0).min(1.0);
+            shake.0 = shake.0.max(hard);
+            for gamepad in &gamepads {
+                rumble.write(GamepadRumbleRequest::Add {
+                    duration: Duration::from_millis(120 + (hard * 200.0) as u64),
+                    intensity: GamepadRumbleIntensity::strong_motor(0.3 + 0.7 * hard),
+                    gamepad,
+                });
+            }
+        }
+    }
+}
+
+fn calm_down(time: Res<Time>, mut shake: ResMut<Shake>) {
+    shake.0 *= (-7.0 * time.delta_secs()).exp();
+}

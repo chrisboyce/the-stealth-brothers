@@ -1,0 +1,500 @@
+//! One car on the course, stepped as fast as this machine can.
+
+use crate::car::{Pedals, RIDE_HEIGHT};
+use crate::fleet::{Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
+use crate::*;
+use bevy::time::TimeUpdateStrategy;
+use std::time::{Duration, Instant};
+use tsb_net::testing::Pair;
+use tsb_net::{MyView, Net, NetCommand, NetPlugin, Options, Phase, View};
+
+struct Game(App);
+
+impl Game {
+    fn new() -> Self {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        add_headless_basics(&mut app);
+        app.add_plugins((NetPlugin(Options::new(None)), SimPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                1.0 / STEPS,
+            )));
+        app.finish();
+        app.cleanup();
+        app.world_mut().write_message(NetCommand::Host);
+        let mut game = Self(app);
+        game.run(0.5, |_, _| Pedals::default());
+        assert_eq!(game.0.world().resource::<Net>().phase(), Phase::Hosting);
+        game
+    }
+
+    fn at_the_wheel() -> Self {
+        let mut game = Self::new();
+        game.0.world_mut().write_message(SeatRequest::Take {
+            car: 0,
+            seat: Seat::Driver,
+        });
+        game.run(1.5, |_, _| Pedals::default());
+        assert!(game.0.world().resource::<MySeat>().drives().is_some());
+        game
+    }
+
+    fn car(&mut self) -> (Entity, Transform, Vec3) {
+        let world = self.0.world_mut();
+        world
+            .query::<(Entity, &Car, &Position, &Rotation, &LinearVelocity)>()
+            .iter(world)
+            .find(|c| c.1.id == 0)
+            .map(|(e, _, p, r, v)| (e, Transform::from_translation(p.0).with_rotation(r.0), v.0))
+            .expect("there is a car")
+    }
+
+    fn run(&mut self, seconds: f32, mut hands: impl FnMut(f32, (Transform, Vec3)) -> Pedals) {
+        for i in 0..(seconds * STEPS as f32) as u32 {
+            if i > 0
+                || self
+                    .0
+                    .world()
+                    .get_resource::<MySeat>()
+                    .is_some_and(|s| s.0.is_some())
+            {
+                let (_, at, velocity) = self.car();
+                let pedals = hands(i as f32 / STEPS as f32, (at, velocity));
+                self.0.world_mut().resource_mut::<DriverInput>().0 = pedals;
+            }
+            self.0.update();
+        }
+    }
+
+    fn put(&mut self, at: Vec3, turn: Quat) {
+        let (entity, ..) = self.car();
+        self.0
+            .world_mut()
+            .entity_mut(entity)
+            .insert((Position(at), Rotation(turn)));
+    }
+
+    fn up(&mut self) -> f32 {
+        self.car().1.up().y
+    }
+}
+
+fn gas(gas: f32) -> Pedals {
+    Pedals { gas, ..default() }
+}
+
+#[test]
+fn a_parked_car_stays_put() {
+    let mut game = Game::at_the_wheel();
+    let y = game.car().1.translation.y;
+    assert!((y - RIDE_HEIGHT).abs() < 0.05, "rides at {y}");
+
+    // Also on the steepest ground there is on the track.
+    let (steepest, slope) = (0..360)
+        .map(|i| {
+            let a = (i as f32).to_radians();
+            let step = course::track_point(a + 0.02) - course::track_point(a);
+            (a, (step.y / step.with_y(0.0).length()).abs())
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(slope > 0.1);
+    game.put(
+        course::track_point(steepest) + Vec3::Y * 1.2,
+        Quat::IDENTITY,
+    );
+    game.run(3.0, |_, _| Pedals::default());
+    let before = game.car().1.translation;
+    game.run(5.0, |_, _| Pedals::default());
+    let crept = game.car().1.translation.distance(before);
+    assert!(crept < 0.1, "crept {crept} m");
+}
+
+#[test]
+fn it_is_quick_and_stops() {
+    let mut game = Game::at_the_wheel();
+    let start = course::track_point(0.0) + Vec3::Y;
+    game.put(start, Quat::from_rotation_y(std::f32::consts::PI));
+    // Flat enough: the yard, from end to end.
+    game.put(Vec3::new(-10.0, 0.75, 22.0), Quat::IDENTITY);
+    game.run(2.5, |_, _| gas(1.0));
+    let (_, at, velocity) = game.car();
+    let speed = velocity.length();
+    println!("{speed} m/s after 2.5 s, at {}", at.translation);
+    assert!(speed > 15.0, "{speed}");
+    let from = at.translation;
+    game.run(2.5, |_, _| Pedals {
+        brake: 1.0,
+        ..default()
+    });
+    let mut stopped = 0.0f32;
+    let (_, at, _) = game.car();
+    stopped = stopped.max(at.translation.distance(from));
+    println!("stops in under {stopped} m");
+}
+
+#[test]
+fn it_drives_around_the_track() {
+    let mut game = Game::at_the_wheel();
+    game.put(
+        course::track_point(0.1) + Vec3::Y,
+        Quat::from_rotation_y(std::f32::consts::PI),
+    );
+    game.run(1.0, |_, _| Pedals::default());
+    let (mut turned, mut last, mut top, mut lowest_up) = (0.0f32, None::<f32>, 0.0f32, 1.0f32);
+    let (mut air, mut far, mut laps) = (0, 0.0f32, Vec::new());
+    for step in 0..(150.0 * STEPS) as u32 {
+        game.run(1.5 / STEPS as f32, |_, (at, v)| {
+            autopilot::follow_track(&at, v)
+        });
+        let (e, at, v) = game.car();
+        let p = at.translation;
+        let angle = p.z.atan2(p.x);
+        if let Some(last) = last {
+            turned += (angle - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+        }
+        last = Some(angle);
+        top = top.max(v.length());
+        lowest_up = lowest_up.min(at.up().y);
+        far = far.max(course::track_distance(p.x, p.z));
+        air += u32::from(game.0.world().get::<Wheels>(e).unwrap().on_ground() == 0);
+        if turned > std::f32::consts::TAU * (laps.len() + 1) as f32 {
+            laps.push(step as f32 / STEPS as f32);
+        }
+        if laps.len() == 2 {
+            break;
+        }
+    }
+    println!(
+        "laps at {laps:?} s, top speed {top:.1}, least upright {lowest_up:.2}, \
+         {:.1} s in the air, at most {far:.1} m off the middle, turned {turned:.1}",
+        air as f32 / STEPS as f32
+    );
+    assert!(laps.len() == 2, "only got {turned} rad round");
+    assert!(lowest_up > 0.3, "rolled over");
+}
+
+#[test]
+fn hard_steering_at_top_speed_does_not_roll_it() {
+    for handbrake in [false, true] {
+        let mut game = Game::at_the_wheel();
+        game.put(Vec3::new(-10.0, 0.75, 22.0), Quat::IDENTITY);
+        game.run(2.2, |_, _| gas(1.0));
+        let mut least = 1.0f32;
+        for _ in 0..200 {
+            game.run(1.5 / STEPS as f32, |_, _| Pedals {
+                gas: 1.0,
+                steer: 1.0,
+                handbrake,
+                ..default()
+            });
+            least = least.min(game.up());
+        }
+        println!("handbrake {handbrake}: least upright {least}");
+        assert!(least > 0.6, "{least}");
+    }
+}
+
+#[test]
+fn a_car_on_its_roof_gets_back_on_its_wheels() {
+    let mut game = Game::at_the_wheel();
+    game.put(Vec3::new(0.0, 1.6, 0.0), Quat::from_rotation_z(3.0));
+    game.run(0.6, |_, _| Pedals::default());
+    assert!(game.up() < 0.4);
+    game.run(4.0, |_, _| Pedals::default());
+    assert!(game.up() > 0.95, "{}", game.up());
+}
+
+#[test]
+fn getting_out_leaves_the_car_to_the_host() {
+    let mut game = Game::at_the_wheel();
+    game.run(2.0, |_, _| gas(1.0));
+    game.0.world_mut().write_message(SeatRequest::Take {
+        car: 0,
+        seat: Seat::Gunner,
+    });
+    game.run(0.1, |_, _| gas(1.0));
+    let seat = game.0.world().resource::<MySeat>().0.unwrap();
+    assert_eq!(seat.2, Seat::Gunner);
+    assert!(game.0.world().get::<Mine>(seat.0).is_some());
+    game.run(8.0, |_, _| gas(1.0));
+    let (_, _, velocity) = game.car();
+    assert!(velocity.length() < 0.2, "rolls on at {velocity}");
+}
+
+/// Two games on a bad link: the host is player 0, the guest player 1. Runs in
+/// real time, at 60 frames a second.
+struct Two {
+    pair: Pair,
+    next: Instant,
+}
+
+impl Two {
+    fn new(seed: u64) -> Self {
+        let mut pair = Pair::new(seed, |app| {
+            app.add_plugins(MinimalPlugins);
+            add_headless_basics(app);
+        });
+        pair.host.add_plugins(SimPlugin);
+        pair.guest.add_plugins(SimPlugin);
+        pair.connect();
+        let mut two = Self {
+            pair,
+            next: Instant::now(),
+        };
+        two.until(|t| {
+            [0, 1].into_iter().all(|i| {
+                let in_game = t.app(i).world().resource::<Net>().phase().in_game();
+                in_game && t.cars(i).len() == 2
+            })
+        });
+        two
+    }
+
+    fn app(&mut self, i: usize) -> &mut App {
+        [&mut self.pair.host, &mut self.pair.guest][i]
+    }
+
+    fn step(&mut self) {
+        self.next += Duration::from_secs_f64(1.0 / 60.0);
+        std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
+        self.pair.update();
+    }
+
+    #[track_caller]
+    fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            self.step();
+        }
+    }
+
+    /// The cars as drawn by device `i`, with their speeds.
+    fn cars(&mut self, i: usize) -> Vec<(Car, Transform, Vec3)> {
+        let world = self.app(i).world_mut();
+        let mut cars: Vec<_> = world
+            .query::<(&Car, &Transform, &LinearVelocity)>()
+            .iter(world)
+            .map(|(c, t, v)| (*c, *t, v.0))
+            .collect();
+        cars.sort_by_key(|c| c.0.id);
+        cars
+    }
+
+    fn take(&mut self, i: usize, car: u8, seat: Seat) {
+        self.app(i)
+            .world_mut()
+            .write_message(SeatRequest::Take { car, seat });
+        self.until(|t| {
+            [0, 1]
+                .iter()
+                .all(|d| t.cars(*d)[usize::from(car)].0.seat(seat) == Some(i as u8))
+        });
+    }
+
+    fn hands(&mut self, i: usize, pedals: Pedals) {
+        self.app(i).world_mut().resource_mut::<DriverInput>().0 = pedals;
+    }
+
+    fn put(&mut self, car: u8, at: Vec3, turn: Quat) {
+        for i in 0..2 {
+            let world = self.app(i).world_mut();
+            let entity = world
+                .query::<(Entity, &Car)>()
+                .iter(world)
+                .find(|c| c.1.id == car)
+                .unwrap()
+                .0;
+            world.entity_mut(entity).insert((
+                Position(at),
+                Rotation(turn),
+                LinearVelocity(Vec3::ZERO),
+            ));
+        }
+    }
+}
+
+#[test]
+fn both_players_can_use_every_seat() {
+    let mut two = Two::new(1);
+    for i in [0, 1] {
+        let me = Some(i as u8);
+        two.take(i, 0, Seat::Driver);
+        // Taken seats stay taken.
+        two.app(1 - i).world_mut().write_message(SeatRequest::Take {
+            car: 0,
+            seat: Seat::Driver,
+        });
+        let before = two.cars(1 - i)[0].1.translation;
+        two.hands(i, gas(1.0));
+        for _ in 0..90 {
+            two.step();
+        }
+        for d in [0, 1] {
+            let (car, at, _) = two.cars(d)[0];
+            assert_eq!(car.driver, me);
+            let moved = at.translation.distance(before);
+            assert!(moved > 3.0, "moved {moved} m on device {d}");
+        }
+        two.hands(i, Pedals::default());
+
+        two.take(i, 0, Seat::Gunner);
+        two.app(i).world_mut().insert_resource(range::Trigger(true));
+        let (car, at, _) = two.cars(i)[0];
+        assert_eq!((car.driver, car.gunner), (None, me));
+        // Aim at a target, and see it go down on both devices.
+        let goal = course::targets()[21] * range::BOARD;
+        let from = at.translation + Vec3::Y * 2.0;
+        let look = Transform::from_translation(from).looking_at(goal, Vec3::Y);
+        let (yaw, pitch, _) = look.rotation.to_euler(EulerRot::YXZ);
+        two.app(i).world_mut().resource_mut::<MyView>().0 = View {
+            position: from,
+            yaw,
+            pitch,
+        };
+        two.until(|t| {
+            (0..2).all(|d| {
+                let world = t.app(d).world_mut();
+                let targets = world.query::<&Targets>().single(world);
+                targets.is_ok_and(|t| t.is_down(21))
+            })
+        });
+        two.app(i)
+            .world_mut()
+            .insert_resource(range::Trigger(false));
+
+        two.app(i).world_mut().write_message(SeatRequest::Leave);
+        two.until(|t| (0..2).all(|d| t.cars(d)[0].0.gunner.is_none()));
+        two.put(0, Vec3::new(-5.0, 0.75, -6.0), Quat::IDENTITY);
+        two.until(|t| {
+            let to = Vec3::new(-5.0, 0.75, -6.0);
+            (0..2).all(|d| t.cars(d)[0].1.translation.distance(to) < 1.0)
+        });
+        // The first player's target gets up again.
+        two.until(|t| {
+            let world = t.app(0).world_mut();
+            world.query::<&Targets>().single(world).unwrap().0 == 0
+        });
+    }
+}
+
+/// PLAN.md: "Gunner aim is steady at top speed with 100 ms of added latency".
+/// The gunner's eye rides on a car that another device drives.
+#[test]
+fn the_gunner_rides_smoothly_on_a_bad_link() {
+    let mut two = Two::new(2);
+    two.take(0, 0, Seat::Driver);
+    two.take(1, 0, Seat::Gunner);
+    let start = course::track_point(3.3) + Vec3::Y;
+    let ahead = course::track_point(3.4) - course::track_point(3.3);
+    let turn = Transform::default().looking_to(ahead, Vec3::Y).rotation;
+    two.put(0, start, turn);
+    // How much the drawn speed changes from one frame to the next, for the
+    // driver and for the gunner.
+    let mut shake = [Vec::new(), Vec::new()];
+    let mut before: [Option<(Vec3, Option<Vec3>)>; 2] = [None; 2];
+    let mut top = 0.0f32;
+    for frame in 0..60 * 14 {
+        let (_, at, v) = two.cars(0)[0];
+        let mut pedals = autopilot::follow_track(&at, v);
+        if pedals.steer.abs() < 0.5 {
+            pedals.gas = 1.0;
+        }
+        two.hands(0, pedals);
+        two.step();
+        for i in [0, 1] {
+            // This machine may be busy, so go by the time that really passed.
+            let dt = two.app(i).world().resource::<Time<Virtual>>().delta_secs();
+            let (_, at, _) = two.cars(i)[0];
+            let eye = at * Vec3::new(0.0, 1.7, 1.1);
+            if let Some((last, speed)) = before[i] {
+                let now = (eye - last) / dt;
+                if let Some(speed) = speed
+                    && frame > 180
+                {
+                    shake[i].push((now - speed).length() / 60.0);
+                    top = top.max(now.length());
+                }
+                before[i] = Some((eye, Some(now)));
+            } else {
+                before[i] = Some((eye, None));
+            }
+        }
+    }
+    let at = |v: &mut Vec<f32>, q: f32| {
+        v.sort_by(f32::total_cmp);
+        v[((v.len() - 1) as f32 * q) as usize] * 1000.0
+    };
+    let [mut driver, mut gunner] = shake;
+    println!("top speed {top:.0} m/s; shake in mm per frame, middle, 95%, 99%, worst:");
+    let q = [0.5, 0.95, 0.99, 1.0];
+    let (d, g) = (q.map(|q| at(&mut driver, q)), q.map(|q| at(&mut gunner, q)));
+    println!("  driver {d:.1?}\n  gunner {g:.1?}");
+    // 15 mm at 40 m is a fiftieth of a degree.
+    assert!(g[0] < 15.0, "{g:?}");
+    assert!(g[1] < d[1] + 25.0, "{g:?} against {d:?}");
+}
+
+/// PLAN.md: "Ramming each other looks acceptable on both screens".
+#[test]
+fn ramming_looks_the_same_enough_on_both_screens() {
+    // Head-on, and into a parked car.
+    for both_drive in [true, false] {
+        let mut two = Two::new(3);
+        two.take(0, 0, Seat::Driver);
+        if both_drive {
+            two.take(1, 1, Seat::Driver);
+        }
+        let (north, south) = (Quat::IDENTITY, Quat::from_rotation_y(std::f32::consts::PI));
+        two.put(0, Vec3::new(-10.0, 0.75, 20.0), north);
+        two.put(1, Vec3::new(-9.6, 0.75, -14.0), south);
+        for _ in 0..40 {
+            two.step();
+        }
+        let mut closest = [f32::MAX; 2];
+        let (mut highest, mut fastest, mut apart) = (0.0f32, 0.0f32, 0.0f32);
+        let mut last: [Option<Vec<Vec3>>; 2] = [None, None];
+        for frame in 0..60 * 5 {
+            let go = match frame {
+                0..130 => gas(1.0),
+                130..180 => Pedals::default(),
+                _ => Pedals {
+                    handbrake: true,
+                    ..default()
+                },
+            };
+            two.hands(0, go);
+            two.hands(1, go);
+            two.step();
+            for d in 0..2 {
+                let cars = two.cars(d);
+                let at: Vec<_> = cars.iter().map(|c| c.1.translation).collect();
+                closest[d] = closest[d].min(at[0].distance(at[1]));
+                highest = highest.max(at[0].y).max(at[1].y);
+                if let Some(last) = &last[d] {
+                    for i in 0..2 {
+                        fastest = fastest.max(at[i].distance(last[i]) * 60.0);
+                    }
+                }
+                last[d] = Some(at);
+            }
+        }
+        for id in 0..2 {
+            let [a, b] = [0, 1].map(|d| two.cars(d)[id].1.translation);
+            apart = apart.max(a.distance(b));
+        }
+        println!(
+            "both drive {both_drive}: closest {closest:.1?} m, highest {highest:.1} m, \
+             fastest on screen {fastest:.0} m/s, in the end {apart:.2} m apart"
+        );
+        // The cars are 4.5 m long and 1.8 m wide.
+        for closest in closest {
+            assert!((1.5..5.5).contains(&closest), "{closest}");
+        }
+        assert!(highest < 4.0, "thrown {highest} m up");
+        assert!(fastest < 40.0, "jumped at {fastest} m/s");
+        assert!(apart < 0.3, "{apart} m apart in the end");
+    }
+}

@@ -241,7 +241,7 @@ impl Net {
     }
 
     pub fn peer_name(&self, peer: usize) -> &str {
-        &self.peers[peer].name
+        self.peers.get(peer).map_or("the host", |p| &p.name)
     }
 
     pub fn peers(&self) -> impl Iterator<Item = (usize, &str, PeerStatus)> {
@@ -256,6 +256,12 @@ impl Net {
             };
             (i, p.name.as_str(), status)
         })
+    }
+
+    /// For tests that bring their own connection.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pretend_to_join(&mut self) {
+        self.enter(Phase::Joining { peer: 0 });
     }
 
     #[cfg(test)]
@@ -276,8 +282,10 @@ impl Net {
         self.notice = Some(notice);
         if let Some(peer) = self.phase.host() {
             // Whatever was known about the host is out of date now.
-            self.peers[peer].status = None;
-            self.peers[peer].next = Instant::now();
+            if let Some(peer) = self.peers.get_mut(peer) {
+                peer.status = None;
+                peer.next = Instant::now();
+            }
         }
         self.enter(Phase::Menu);
     }
@@ -672,7 +680,11 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
         let mut sign = net.sign.lock().unwrap();
         (std::mem::take(&mut sign.knocks), sign.guests.clone())
     };
-    let host = net.phase.host().map(|p| net.peers[p].id);
+    let host = net
+        .phase
+        .host()
+        .and_then(|p| net.peers.get(p))
+        .map(|p| p.id);
     for peer in &mut net.peers {
         if knocks.contains(&peer.id) {
             let before = peer.knocked.replace(now);

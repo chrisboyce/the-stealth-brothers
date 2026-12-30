@@ -1,5 +1,6 @@
-//! M0 performance probes, toggled from the gamepad so testing needs no typing:
-//! Y switches vsync, X cycles the main GPU costs (shadows and MSAA).
+//! Performance probes, toggled from the gamepad so testing needs no typing:
+//! D-pad left switches vsync, D-pad right cycles the main GPU costs (shadows
+//! and MSAA).
 
 use bevy::prelude::*;
 use bevy::render::view::Msaa;
@@ -10,7 +11,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (toggle, apply).chain());
 }
 
-/// Shadows and MSAA combinations that X cycles through, heaviest first.
+/// Shadows and MSAA combinations that D-pad right cycles through, heaviest first.
 const LEVELS: [(bool, Msaa); 4] = [
     (true, Msaa::Sample4),
     (true, Msaa::Off),
@@ -44,7 +45,7 @@ impl PerfSettings {
 
     pub fn describe(&self) -> String {
         format!(
-            "vsync {} (Y)  shadows {}  msaa {}x (X)",
+            "vsync {}  shadows {}  msaa {}x (D-pad left, right)",
             if self.vsync { "on" } else { "off" },
             if self.shadows() { "on" } else { "off" },
             self.msaa().samples(),
@@ -54,10 +55,10 @@ impl PerfSettings {
 
 fn toggle(gamepads: Query<&Gamepad>, mut settings: ResMut<PerfSettings>) {
     for g in &gamepads {
-        if g.just_pressed(GamepadButton::North) {
+        if g.just_pressed(GamepadButton::DPadLeft) {
             settings.vsync = !settings.vsync;
         }
-        if g.just_pressed(GamepadButton::West) {
+        if g.just_pressed(GamepadButton::DPadRight) {
             settings.level = (settings.level + 1) % LEVELS.len();
         }
     }

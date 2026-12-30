@@ -2,10 +2,11 @@
 //! the D-pad or left stick, A and B (arrow keys, Enter and Escape on a
 //! desktop). For the second player, joining is: open the game, press Join.
 
-use crate::player::deadzone;
+use crate::player::{self, deadzone};
 use crate::update::{self, Update as SelfUpdate};
 use bevy::prelude::*;
 use tsb_net::{Net, NetCommand, PeerStatus, Phase};
+use tsb_sim::Assist;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Menu>()
@@ -19,6 +20,8 @@ enum Action {
     Join(usize),
     Resume,
     Restart,
+    /// Switch the driving help.
+    Assist,
     Leave,
     RelayOnly(bool),
     Quit,
@@ -76,6 +79,7 @@ struct Situation {
     notice: Option<String>,
     peers: Vec<Peer>,
     update_ready: bool,
+    assist: Assist,
     /// Only on test builds: whether the relay is forced.
     relay_only: Option<bool>,
 }
@@ -130,6 +134,13 @@ fn screen(s: Situation) -> Option<Screen> {
         out.buttons
             .push(button(Action::Restart, "Restart to update"));
     }
+    if s.phase != Phase::Menu {
+        let text = match s.assist {
+            Assist::Full => "Driving help: full",
+            Assist::Light => "Driving help: a little",
+        };
+        out.buttons.push(button(Action::Assist, text));
+    }
     match s.relay_only {
         Some(true) => out.buttons.push(button(
             Action::RelayOnly(false),
@@ -148,7 +159,12 @@ fn screen(s: Situation) -> Option<Screen> {
     Some(out)
 }
 
-fn refresh(net: Res<Net>, update: Res<SelfUpdate>, mut menu: ResMut<Menu>) {
+fn refresh(
+    net: Res<Net>,
+    update: Res<SelfUpdate>,
+    options: Res<player::Options>,
+    mut menu: ResMut<Menu>,
+) {
     if !net.phase().in_game() {
         menu.paused = false;
     }
@@ -169,6 +185,7 @@ fn refresh(net: Res<Net>, update: Res<SelfUpdate>, mut menu: ResMut<Menu>) {
             })
             .collect(),
         update_ready: update.ready(),
+        assist: options.assist,
         relay_only: (net.has_identity() && update::IS_TEST_BUILD).then(|| net.relay_only()),
     });
     menu.show(screen);
@@ -188,6 +205,7 @@ fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut stick_was: Local<i8>,
     mut menu: ResMut<Menu>,
+    mut options: ResMut<player::Options>,
     net: Res<Net>,
     mut requests: MessageWriter<NetCommand>,
     mut exit: MessageWriter<AppExit>,
@@ -246,6 +264,12 @@ fn read_input(
         }
         Action::RelayOnly(on) => {
             requests.write(NetCommand::RelayOnly(on));
+        }
+        Action::Assist => {
+            options.assist = match options.assist {
+                Assist::Full => Assist::Light,
+                Assist::Light => Assist::Full,
+            };
         }
         Action::Resume => menu.paused = false,
         Action::Restart => update::restart(&mut exit),
@@ -359,6 +383,7 @@ mod tests {
                 status,
             }],
             update_ready: false,
+            assist: Assist::Full,
             relay_only: None,
         }
     }
@@ -374,13 +399,16 @@ mod tests {
         let playing = screen(at(Phase::Menu, PeerStatus::CanJoin)).unwrap();
         assert_eq!(labels(&playing), ["Join Ann", "Play", "Quit"]);
         let paused = screen(at(Phase::Hosting, PeerStatus::CanJoin)).unwrap();
-        assert_eq!(labels(&paused), ["Resume", "Join Ann", "Leave game"]);
+        assert_eq!(
+            labels(&paused),
+            ["Resume", "Join Ann", "Driving help: full", "Leave game"]
+        );
     }
 
     #[test]
     fn a_guest_is_not_offered_another_join() {
         let s = screen(at(Phase::Guest { peer: 0 }, PeerStatus::CanJoin)).unwrap();
-        assert_eq!(labels(&s), ["Resume", "Leave game"]);
+        assert_eq!(labels(&s), ["Resume", "Driving help: full", "Leave game"]);
     }
 
     #[test]

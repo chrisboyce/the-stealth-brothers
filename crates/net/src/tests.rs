@@ -2,11 +2,9 @@
 //! the loopback address, with no relays and no lookup service. The last test
 //! replaces iroh with an in-process link that behaves badly.
 
-use crate::testing::BadLink;
 use crate::*;
-use aeronet_io::{Session, SessionEndpoint, connection::Disconnect, server::Server};
+use aeronet_io::{Session, connection::Disconnect};
 use aeronet_iroh::endpoint::IrohEndpoint;
-use aeronet_replicon::{client::AeronetRepliconClient, server::AeronetRepliconServer};
 use bevy::platform::time::Instant;
 use iroh::{SecretKey, address_lookup::MemoryLookup};
 use std::time::Duration;
@@ -323,57 +321,22 @@ fn different_versions_say_update_needed() {
 /// 100 ms latency, 20 ms jitter and 2% loss, without iroh.
 #[test]
 fn players_move_smoothly_over_a_bad_link() {
-    let new_app = || {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, NetPlugin(Options::new(None))))
-            // `BadLink` reads and fills the buffers between updates.
-            .insert_resource(aeronet_io::packet::NoClearBuffers);
-        app.finish();
-        app.cleanup();
-        app
-    };
-    let (mut a, mut b) = (new_app(), new_app());
-    say(&mut a, NetCommand::Host);
-    a.update();
-    let now = Instant::now();
-    let server = a
-        .world_mut()
-        .spawn((AeronetRepliconServer, Server::new(now)))
-        .id();
-    b.update();
-    let far = b
-        .world_mut()
-        .spawn((
-            AeronetRepliconClient,
-            SessionEndpoint,
-            Session::new(now, 1200),
-        ))
-        .id();
-    let near = a
-        .world_mut()
-        .spawn((
-            ChildOf(server),
-            SessionEndpoint,
-            link::Guest { name: "B".into() },
-            Session::new(now, 1200),
-        ))
-        .id();
-
-    let mut link = BadLink::new(7);
+    let mut pair = testing::Pair::new(7, |app| {
+        app.add_plugins(MinimalPlugins);
+    });
+    pair.connect();
     let start = Instant::now();
     let (mut last, mut frames) = (None::<(f32, Instant)>, 0);
     while start.elapsed() < Duration::from_secs(8) {
         const SPEED: f32 = 8.0;
-        walk_to(&mut a, start.elapsed().as_secs_f32() * SPEED);
-        a.update();
-        b.update();
-        link.carry([(&mut a, near), (&mut b, far)]);
+        walk_to(&mut pair.host, start.elapsed().as_secs_f32() * SPEED);
+        pair.update();
         std::thread::sleep(Duration::from_millis(8));
         if start.elapsed() < Duration::from_secs(3) {
             continue;
         }
         let now = Instant::now();
-        let world = b.world_mut();
+        let world = pair.guest.world_mut();
         let x = world
             .query::<(&Player, &Shown)>()
             .iter(world)
@@ -397,6 +360,8 @@ fn players_move_smoothly_over_a_bad_link() {
     assert!(frames > 50);
 
     // Then nothing arrives any more. Neither side waits for iroh to notice.
+    let [near, far] = pair.ends;
+    let (mut a, mut b) = (pair.host, pair.guest);
     let cut = Instant::now();
     let connected = |app: &App, session| app.world().get::<Session>(session).is_some();
     assert!(connected(&a, near) && connected(&b, far));

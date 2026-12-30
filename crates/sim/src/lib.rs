@@ -1,40 +1,56 @@
-//! Gameplay rules; runs headless (PLAN.md section 8). Empty until M3.
+//! Gameplay rules; runs headless (PLAN.md section 8). So far: the test course
+//! and the cars of M3.
 
-#[cfg(test)]
-mod tests {
-    use avian3d::prelude::*;
-    use bevy::prelude::*;
-    use bevy::time::TimeUpdateStrategy;
-    use std::time::Duration;
+// Bevy systems and queries are long by nature.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
-    /// The pinned physics and Bevy versions work together: a body falls.
-    #[test]
-    fn a_body_falls() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::default(),
-        ))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-            20,
-        )));
-        app.finish();
-        app.cleanup();
-        let body = app
-            .world_mut()
-            .spawn((
-                RigidBody::Dynamic,
-                Collider::sphere(0.5),
-                Transform::default(),
-            ))
-            .id();
-        for _ in 0..50 {
-            app.update();
-        }
-        let y = app.world().get::<Transform>(body).unwrap().translation.y;
-        assert!(y < -1.0, "expected the body to fall, but y = {y}");
+pub mod autopilot;
+pub mod car;
+pub mod course;
+pub mod fleet;
+pub mod range;
+
+pub use car::{Assist, Wheels};
+pub use fleet::{Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay};
+pub use range::{Fired, ShotSeen, Targets};
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+
+/// Metres per second squared. More than on Earth, so that jumps feel snappy.
+pub const GRAVITY: f32 = 14.0;
+/// Physics steps per second.
+pub const STEPS: f64 = 60.0;
+
+#[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
+pub enum Layer {
+    #[default]
+    Ground,
+    Car,
+}
+
+/// Add it after `NetPlugin`, on every device: it registers what goes over the
+/// network.
+pub struct SimPlugin;
+
+impl Plugin for SimPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(PhysicsPlugins::default())
+            .insert_resource(Gravity(Vec3::NEG_Y * GRAVITY))
+            .insert_resource(Time::<Fixed>::from_hz(STEPS))
+            .add_systems(Startup, course::spawn_colliders)
+            .add_plugins((fleet::plugin, range::plugin));
     }
 }
+
+/// What physics needs from Bevy in an app without `DefaultPlugins`.
+pub fn add_headless_basics(app: &mut App) {
+    app.add_plugins((
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ));
+}
+
+#[cfg(test)]
+mod tests;

@@ -14,15 +14,17 @@ pub mod motion;
 mod nearby;
 pub mod players;
 mod sigterm;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
 pub use identity::Identity;
 pub use link::{LinkInfo, Net, NetCommand, Options, PeerStatus, Phase, Reach, route};
-pub use motion::View;
-pub use players::{LocalPlayer, MyView, Player, Shown, WorldTime};
+pub use motion::{Motion, Moving, View};
+pub use players::{
+    LocalPlayer, MyView, Player, PlayerSystems, SEND_EVERY, Senders, Shown, WorldTime,
+};
 pub use tsb_updater::PROTOCOL_VERSION;
 
 use aeronet_replicon::{client::AeronetRepliconClientPlugin, server::AeronetRepliconServerPlugin};

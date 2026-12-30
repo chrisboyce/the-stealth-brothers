@@ -11,7 +11,9 @@ license.workspace = true
 self-update = []
 
 [dependencies]
+avian3d.workspace = true
 bevy.workspace = true
 tsb-launcher.workspace = true
 tsb-net.workspace = true
+tsb-sim.workspace = true
 tsb-updater.workspace = true

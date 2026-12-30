@@ -3,14 +3,16 @@
 // Bevy systems and queries are long by nature.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
-mod beep;
 mod bot;
+mod cars;
 mod hud;
 mod menu;
-mod others;
+mod model;
 mod perf;
+mod pictures;
 mod player;
 mod scene;
+mod sound;
 mod startup_ok;
 mod update;
 
@@ -50,6 +52,9 @@ fn main() -> AppExit {
             AppExit::error()
         });
     }
+    if args.first().is_some_and(|a| a == "--pictures") {
+        return pictures::run(args.get(1).map_or("pictures", |a| a));
+    }
     // Problems with the keys must not keep anyone from playing alone.
     let (identity, key_problem) = match tsb_launcher::Install::from_env() {
         Some(install) => match tsb_net::Identity::load(&install.home) {
@@ -83,14 +88,15 @@ fn main() -> AppExit {
     }
     let exit = app
         .add_plugins(tsb_net::NetPlugin(tsb_net::Options::new(identity)))
+        .add_plugins(tsb_sim::SimPlugin)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins((
             scene::plugin,
             player::plugin,
-            others::plugin,
+            cars::plugin,
             menu::plugin,
             hud::plugin,
-            beep::plugin,
+            sound::plugin,
             perf::plugin,
             startup_ok::plugin,
             update::plugin,

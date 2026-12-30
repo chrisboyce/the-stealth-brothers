@@ -1,7 +1,11 @@
 //! Helpers for the network tests: repeatable randomness, and an in-process
 //! link with latency, jitter and loss.
 
-use aeronet_io::{Session, packet::RecvPacket};
+use crate::link::Guest;
+use crate::{NetCommand, NetPlugin, Options};
+use aeronet_io::packet::{NoClearBuffers, RecvPacket};
+use aeronet_io::{Session, SessionEndpoint, server::Server};
+use aeronet_replicon::{client::AeronetRepliconClient, server::AeronetRepliconServer};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use std::time::Duration;
@@ -71,5 +75,79 @@ impl BadLink {
                 None => {}
             }
         }
+    }
+}
+
+/// Two games joined by a [`BadLink`] instead of iroh: a host, and a guest
+/// called B. `new_app` makes an app without the network plugin.
+pub struct Pair {
+    pub host: App,
+    pub guest: App,
+    pub link: BadLink,
+    /// The sessions, at the host's and the guest's end.
+    pub ends: [Entity; 2],
+}
+
+impl Pair {
+    pub fn new(seed: u64, new_app: impl Fn(&mut App)) -> Self {
+        let make = || {
+            let mut app = App::new();
+            new_app(&mut app);
+            app.add_plugins(NetPlugin(Options::new(None)))
+                // `BadLink` reads and fills the buffers between updates.
+                .insert_resource(NoClearBuffers);
+            app
+        };
+        let (host, guest) = (make(), make());
+        Self {
+            host,
+            guest,
+            link: BadLink::new(seed),
+            ends: [Entity::PLACEHOLDER; 2],
+        }
+    }
+
+    /// After adding any more plugins.
+    pub fn connect(&mut self) {
+        for app in [&mut self.host, &mut self.guest] {
+            app.finish();
+            app.cleanup();
+        }
+        self.host.world_mut().write_message(NetCommand::Host);
+        self.host.update();
+        let now = Instant::now();
+        let server = self
+            .host
+            .world_mut()
+            .spawn((AeronetRepliconServer, Server::new(now)))
+            .id();
+        self.guest
+            .world_mut()
+            .resource_mut::<crate::Net>()
+            .pretend_to_join();
+        self.guest.update();
+        let far = (
+            AeronetRepliconClient,
+            SessionEndpoint,
+            Session::new(now, 1200),
+        );
+        let near = (
+            ChildOf(server),
+            SessionEndpoint,
+            Guest { name: "B".into() },
+            Session::new(now, 1200),
+        );
+        self.ends = [
+            self.host.world_mut().spawn(near).id(),
+            self.guest.world_mut().spawn(far).id(),
+        ];
+    }
+
+    pub fn update(&mut self) {
+        self.host.update();
+        self.guest.update();
+        let [near, far] = self.ends;
+        self.link
+            .carry([(&mut self.host, near), (&mut self.guest, far)]);
     }
 }

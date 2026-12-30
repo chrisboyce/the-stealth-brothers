@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Helpers for the network tests of other crates.
+testing = []
+
 [dependencies]
 aeronet_io.workspace = true
 aeronet_iroh.workspace = true

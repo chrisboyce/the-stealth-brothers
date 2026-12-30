@@ -105,6 +105,8 @@
       devShells.${system}.default = pkgs.mkShell {
         packages = [ toolchain pkgs.pkg-config pkgs.clang pkgs.mold ] ++ buildInputs;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+        # A Vulkan driver that needs no GPU, for `tsb --pictures`.
+        TSB_SOFTWARE_VULKAN = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
         # Cargo looks for subcommands (cargo-fmt, cargo-clippy) in
         # $CARGO_HOME/bin first. A user-level rustup there would install its
         # own toolchain, so give the shell its own CARGO_HOME.

@@ -1,16 +1,30 @@
 //! `tsb --bot host|join`: a player with no screen, for trying out multiplayer
-//! with one Deck. It walks in circles and logs what it sees. Its keys come
-//! from the folder in `TSB_HOME`.
+//! with one Deck. It logs what it sees. Its keys come from the folder in
+//! `TSB_HOME`.
 //!
-//! Options: `--relay-only`, `--same-network` to do without the internet, and `--protocol N` to pretend to be another version.
+//! What it does in a game:
+//! - nothing said: walks in circles;
+//! - `--drive`: waits at the wheel of the green car until someone is at its
+//!   gun, then drives round the track at full speed;
+//! - `--gun`: gets on the gun of a car that someone drives, and shoots targets;
+//! - `--ram`: takes a free car and runs into the car someone else drives.
+//!
+//! Options: `--relay-only`, `--same-network` to do without the internet,
+//! `--delay MS` to hold back what it says about its car, as a slow connection
+//! would, and `--protocol N` to pretend to be another version.
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{
-    MyView, Net, NetCommand, NetPlugin, Options, PeerStatus, Phase, Reach, Shown, View, WorldTime,
-    route,
+    LocalPlayer, MyView, Net, NetCommand, NetPlugin, Options, PeerStatus, Phase, Player, Reach,
+    Shown, View, WorldTime, route,
+};
+use tsb_sim::car::{Pedals, RIDE_HEIGHT};
+use tsb_sim::range::{Aim, BOARD, TargetPlaces, Trigger};
+use tsb_sim::{
+    Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay, SimPlugin, Targets, autopilot, fleet,
 };
 
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -19,42 +33,80 @@ enum Job {
     Join,
 }
 
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+enum Habit {
+    Walk,
+    Drive,
+    Gun,
+    Ram,
+}
+
+const USAGE: &str = "usage: tsb --bot host|join [--drive|--gun|--ram] [--delay MS] \
+     [--relay-only|--same-network] [--protocol N]";
+
 pub fn run(args: &[String]) -> Result<AppExit, String> {
     let job = match args.first().map(String::as_str) {
         Some("host") => Job::Host,
         Some("join") => Job::Join,
-        _ => {
-            return Err(
-                "usage: tsb --bot host|join [--relay-only|--same-network] [--protocol N]".into(),
-            );
-        }
+        _ => return Err(USAGE.into()),
+    };
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let number = |flag: &str| match args.iter().position(|a| a == flag) {
+        None => Ok(None),
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(Some)
+            .ok_or(format!("{flag} needs a number")),
+    };
+    let habit = match () {
+        _ if has("--drive") => Habit::Drive,
+        _ if has("--gun") => Habit::Gun,
+        _ if has("--ram") => Habit::Ram,
+        _ => Habit::Walk,
     };
     let home = tsb_launcher::Install::from_env().ok_or("set TSB_HOME to a folder with keys")?;
     let identity = tsb_net::Identity::load(&home.home)?.ok_or("no keys in TSB_HOME")?;
     let mut options = Options::new(Some(identity));
-    options.reach = if args.iter().any(|a| a == "--same-network") {
+    options.reach = if has("--same-network") {
         Reach::SameNetwork
     } else {
         Reach::Internet {
-            relay_only: args.iter().any(|a| a == "--relay-only"),
+            relay_only: has("--relay-only"),
         }
     };
-    if let Some(i) = args.iter().position(|a| a == "--protocol") {
-        let value = args.get(i + 1).ok_or("--protocol needs a number")?;
-        options.protocol = value.parse().map_err(|_| "--protocol needs a number")?;
+    if let Some(protocol) = number("--protocol")? {
+        options.protocol = protocol;
     }
-    Ok(App::new()
-        .add_plugins((
-            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
-            LogPlugin {
-                filter: crate::LOG_FILTER.into(),
-                ..default()
-            },
-            NetPlugin(options),
-        ))
+    let delay = number("--delay")?.unwrap_or(0);
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16))),
+        LogPlugin {
+            filter: crate::LOG_FILTER.into(),
+            ..default()
+        },
+    ));
+    tsb_sim::add_headless_basics(&mut app);
+    app.add_plugins((NetPlugin(options), SimPlugin))
         .insert_resource(job)
-        .add_systems(Update, (work, walk, report))
-        .run())
+        .insert_resource(habit)
+        .insert_resource(SendDelay {
+            base: Duration::from_millis(delay.into()),
+            jitter: Duration::from_millis(u64::from(delay) / 5),
+        })
+        .add_systems(
+            Update,
+            (
+                work,
+                (walk, take_seat, drive, shoot)
+                    .chain()
+                    .after(fleet::CarSystems)
+                    .before(tsb_sim::range::ShotSystems),
+                report,
+            ),
+        );
+    Ok(app.run())
 }
 
 fn work(job: Res<Job>, net: Res<Net>, mut requests: MessageWriter<NetCommand>) {
@@ -68,16 +120,149 @@ fn work(job: Res<Job>, net: Res<Net>, mut requests: MessageWriter<NetCommand>) {
     }
 }
 
-fn walk(time: Res<Time<Real>>, mut view: ResMut<MyView>) {
+fn walk(time: Res<Time<Real>>, seat: Res<MySeat>, mut view: ResMut<MyView>) {
     const RADIUS: f32 = 2.0;
     const SPEED: f32 = 2.0;
+    if seat.0.is_some() {
+        return;
+    }
     let angle = time.elapsed_secs() * SPEED / RADIUS;
     let out = Vec3::new(angle.cos(), 0.0, -angle.sin());
     view.0 = View {
-        position: out * RADIUS + Vec3::new(0.0, crate::player::EYE_HEIGHT, 21.0),
+        position: out * RADIUS + Vec3::new(9.0, crate::player::EYE_HEIGHT, 9.0),
         yaw: angle,
         pitch: 0.0,
     };
+}
+
+fn take_seat(
+    time: Res<Time<Real>>,
+    net: Res<Net>,
+    habit: Res<Habit>,
+    seat: Res<MySeat>,
+    me: Query<&Player, With<LocalPlayer>>,
+    cars: Query<&Car>,
+    mut next: Local<f32>,
+    mut requests: MessageWriter<SeatRequest>,
+) {
+    let Ok(me) = me.single() else { return };
+    if !net.phase().in_game() || time.elapsed_secs() < *next {
+        return;
+    }
+    // Ask, then wait for the answer.
+    *next = time.elapsed_secs() + 1.0;
+    let take = |car: &Car, seat| SeatRequest::Take { car: car.id, seat };
+    let wish = match (*habit, seat.0) {
+        (Habit::Drive, None) => cars
+            .iter()
+            .find(|c| c.id == 0 && c.driver.is_none())
+            .map(|c| take(c, Seat::Driver)),
+        (Habit::Ram, None) => cars
+            .iter()
+            .filter(|c| c.driver.is_none() && c.gunner.is_none())
+            .max_by_key(|c| c.id)
+            .map(|c| take(c, Seat::Driver)),
+        (Habit::Gun, None) => cars
+            .iter()
+            .find(|c| c.driver.is_some_and(|d| d != me.id) && c.gunner.is_none())
+            .map(|c| take(c, Seat::Gunner)),
+        // Left alone in the car.
+        (Habit::Gun, Some((_, car, _))) if car.driver.is_none() => Some(SeatRequest::Leave),
+        _ => None,
+    };
+    if let Some(wish) = wish {
+        requests.write(wish);
+    }
+}
+
+fn drive(
+    time: Res<Time<Real>>,
+    habit: Res<Habit>,
+    seat: Res<MySeat>,
+    cars: Query<(Entity, &Car, &Transform, &avian3d::prelude::LinearVelocity)>,
+    mut back_off: Local<f32>,
+    mut input: ResMut<DriverInput>,
+) {
+    input.0 = Pedals::default();
+    let Some((me, car, at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) else {
+        return;
+    };
+    match *habit {
+        Habit::Drive if car.gunner.is_some() => {
+            input.0 = autopilot::follow_track(at, velocity.0);
+        }
+        Habit::Ram => {
+            let Some((_, _, other, speed)) =
+                cars.iter().find(|c| c.0 != me && c.1.driver.is_some())
+            else {
+                return;
+            };
+            let now = time.elapsed_secs();
+            let gap = other.translation - at.translation;
+            if gap.length() < 5.0 && now > *back_off {
+                *back_off = now + 4.0;
+            }
+            if now < *back_off {
+                // Reverse a moment, then turn away.
+                if now < *back_off - 2.5 {
+                    input.0.brake = 0.8;
+                } else {
+                    let away = at.translation - gap;
+                    input.0 = autopilot::drive_to(at, velocity.0, away, 9.0);
+                }
+            } else {
+                let meet = other.translation + speed.0 * (gap.length() / 18.0).min(1.5);
+                input.0 = autopilot::drive_to(at, velocity.0, meet, 14.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shoot(
+    time: Res<Time>,
+    seat: Res<MySeat>,
+    places: Res<TargetPlaces>,
+    down: Query<&Targets>,
+    aim: Aim,
+    cars: Query<&Transform, With<Car>>,
+    mut view: ResMut<MyView>,
+    mut trigger: ResMut<Trigger>,
+) {
+    trigger.0 = false;
+    let Some((entity, _, sitting)) = seat.0 else {
+        return;
+    };
+    let Ok(car) = cars.get(entity) else { return };
+    let up = if sitting == Seat::Gunner { 2.4 } else { 1.7 };
+    let from = *car * Vec3::new(0.0, up - RIDE_HEIGHT, 0.0);
+    view.0.position = from;
+    if sitting == Seat::Driver {
+        let (yaw, pitch, _) = car.rotation.to_euler(EulerRot::YXZ);
+        (view.0.yaw, view.0.pitch) = (yaw, pitch);
+        return;
+    }
+    let down = down.single().copied().unwrap_or_default();
+    let goal = places
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !down.is_down(*i))
+        .map(|(_, place)| *place * BOARD)
+        .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
+    let Some(goal) = goal.filter(|g| g.distance(from) < 80.0) else {
+        return;
+    };
+    let wanted = Transform::from_translation(from)
+        .looking_at(goal, Vec3::Y)
+        .rotation;
+    let now = Quat::from_euler(EulerRot::YXZ, view.0.yaw, view.0.pitch, 0.0);
+    // Turns like a person with a stick.
+    let turned = now.rotate_towards(wanted, 2.6 * time.delta_secs());
+    let (yaw, pitch, _) = turned.to_euler(EulerRot::YXZ);
+    (view.0.yaw, view.0.pitch) = (yaw, pitch);
+    let towards = Dir3::new(turned * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
+    trigger.0 = aim.trace(from, towards, entity).1.is_some();
 }
 
 fn report(
@@ -85,8 +270,12 @@ fn report(
     net: Res<Net>,
     world: Res<WorldTime>,
     others: Query<&Shown>,
+    seat: Res<MySeat>,
+    cars: Query<(&Car, &Transform, &avian3d::prelude::LinearVelocity)>,
+    targets: Query<&Targets>,
     mut next: Local<f32>,
     mut before: Local<Option<Vec<PeerStatus>>>,
+    mut sat: Local<Option<Seat>>,
 ) {
     let statuses: Vec<_> = net.peers().map(|p| p.2).collect();
     if before.as_ref() != Some(&statuses) {
@@ -95,13 +284,17 @@ fn report(
         }
         *before = Some(statuses);
     }
+    let sitting = seat.0.map(|s| s.2);
+    if std::mem::replace(&mut *sat, sitting) != sitting {
+        info!("bot: my seat: {sitting:?}");
+    }
     if time.elapsed_secs() < *next {
         return;
     }
     *next = time.elapsed_secs() + 5.0;
     for link in &net.links {
         info!(
-            "bot: {} ping {:.0} ms, loss {:.1}%, {:.1} kB/s in {:.0} packets, {}; game clock {:.0} s; sees {:?}",
+            "bot: {} ping {:.0} ms, loss {:.1}%, {:.1} kB/s in {:.0} packets, {}; game clock {:.0} s; sees {:.1?}",
             link.name,
             link.ping_ms,
             link.loss_percent,
@@ -111,5 +304,18 @@ fn report(
             world.0,
             others.iter().map(|s| s.0.position).collect::<Vec<_>>(),
         );
+    }
+    for (car, at, velocity) in &cars {
+        if car.driver.is_some() || car.gunner.is_some() {
+            info!(
+                "bot: car {} (driver {:?}, gunner {:?}) at {:.1} doing {:.0} m/s; {} targets down",
+                car.id,
+                car.driver,
+                car.gunner,
+                at.translation,
+                velocity.length(),
+                targets.iter().map(|t| t.0.count_ones()).sum::<u32>(),
+            );
+        }
     }
 }
