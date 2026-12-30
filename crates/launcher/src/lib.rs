@@ -21,6 +21,9 @@ pub const MAX_FAILED_STARTS: u32 = 2;
 /// Environment variable the launcher sets so the game can find its install.
 pub const HOME_ENV: &str = "TSB_HOME";
 
+/// The launcher's own file name inside the install.
+pub const LAUNCHER_BIN: &str = "launcher";
+
 /// The game's executable inside a version directory.
 pub const GAME_BIN: &str = "tsb";
 
@@ -87,7 +90,7 @@ impl Install {
     }
 
     /// Point a link at a build, atomically.
-    fn set_link(&self, name: &str, build: &str) -> io::Result<()> {
+    pub fn set_link(&self, name: &str, build: &str) -> io::Result<()> {
         let tmp = self.home.join(format!("{name}.new"));
         let _ = fs::remove_file(&tmp);
         symlink(Path::new("versions").join(build), &tmp)?;

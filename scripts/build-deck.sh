@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the Deck binary inside Valve's pinned sniper SDK container.
 # Output: dist/deck/tsb/ in the repo (ignored by version control).
+# With TSB_UPDATE_KEY set (the public half of the signing key), the game can
+# update itself, and TSB_BUILD must be a number.
 set -euo pipefail
 
 # TSB_TOOLCHAIN is set by the flake app to the pinned Rust toolchain.
@@ -17,7 +19,8 @@ mkdir -p "$cache/cargo" "$cache/target" "$out"
 
 TSB_BUILD="${TSB_BUILD:-dev}"
 TSB_CHANGE="${TSB_CHANGE:-$(jj log --no-graph -r 'coalesce(@ ~ empty(), @-)' -T 'change_id.short(8)')}"
-export TSB_BUILD TSB_CHANGE
+TSB_UPDATE_KEY="${TSB_UPDATE_KEY:-}"
+export TSB_BUILD TSB_CHANGE TSB_UPDATE_KEY
 
 podman run --rm --userns=keep-id \
   -v "$root:/src:ro" \
@@ -27,7 +30,7 @@ podman run --rm --userns=keep-id \
   -v "$out:/out" \
   -e "PATH=$TSB_TOOLCHAIN/bin:/usr/local/bin:/usr/bin:/bin" -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \
   -e "RUSTFLAGS=--remap-path-prefix=$TSB_TOOLCHAIN=/rust-toolchain" \
-  -e TSB_BUILD -e TSB_CHANGE \
+  -e TSB_BUILD -e TSB_CHANGE -e TSB_UPDATE_KEY \
   "$IMAGE" bash /src/scripts/deck-build-inner.sh
 
 check-binary "$out/tsb/tsb"

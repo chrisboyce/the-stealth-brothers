@@ -6,11 +6,13 @@ set -euo pipefail
 
 cd /src
 rustc --version
-cargo build --release --locked -p tsb
+features=()
+[ -z "${TSB_UPDATE_KEY:-}" ] || features=(--features self-update)
+cargo build --release --locked -p tsb "${features[@]}"
 cargo build --release --locked -p tsb-launcher --target x86_64-unknown-linux-musl
 
 rm -rf /out/tsb
 mkdir -p /out/tsb
 cp "$CARGO_TARGET_DIR/release/tsb" /out/tsb/tsb
 cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/launcher" /out/tsb/launcher
-echo "built /out/tsb/tsb"
+echo "built /out/tsb/tsb: $(/out/tsb/tsb --version | tee /out/version.txt)"

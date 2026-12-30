@@ -147,7 +147,9 @@ Measure first (M2). If direct connections fail and relayed play feels bad, run `
   versions/<build>/     # binary, libs, assets
   current -> versions/<build>
   previous -> versions/<build>
-  state.json            # failed-start counter
+  state.json            # failed-start counter, builds that were rolled back
+  update/               # scratch space for a download, emptied on every use
+  update-url            # optional: replaces the GitHub address, for trials
   identity.key          # 0600
   peers.toml            # friend's name and ID
 ```
@@ -172,9 +174,19 @@ The game resets the counter after 10 seconds at the menu.
 
 Any failure leaves the installed version untouched and playable.
 
+- The updater starts once the game has marked its start as good, so the build kept as `previous` is always one that works.
+- Dev builds from `deploy-deck` have no updater. Only builds made by `release` do (the `self-update` feature).
+- The launcher itself is not replaced by updates, because a broken one could not roll back. Changing it takes a `deploy-deck`.
+
 The manifest contains: build number, display version, protocol version, source revision, archive name, size and SHA-256.
 
 ### Release: `nix run .#release`
+
+Without options it does everything except publish and leaves the result in `dist/release/N`. `--publish` also publishes. `--trial N` packages the working copy as build N for local trials.
+
+A Deck needs one self-updating build installed by hand first: `nix run .#deploy-deck -- --release dist/release/N`.
+
+Publishing needs a GitHub token limited to this repo with contents write access, in `~/.config/tsb/keys/github-token`. The deploy key that pushes code cannot create releases.
 
 Stop at the first failure:
 
@@ -258,6 +270,8 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 - [x] The crates in section 3 compile together with Bevy, and their smoke tests pass in the sniper container (glibc 2.30; 2026-12-29)
 
 ### M1: Updates
+Built on 2026-12-29. On `fun-time`, with the Deck binaries and a local server: build 1 updated to 2 and restarted in the same process, a crashing build 3 rolled back to 2 and was not offered again, killing the game mid-download left build 1 working, and it started with no server. Automated tests cover altered, truncated and stalled downloads. The boxes below still need the real Decks.
+
 - [ ] Update from build 1 to 2 without leaving Gaming Mode
 - [ ] A build that crashes on start rolls back by itself
 - [ ] Altered archive, altered manifest and older build are all rejected

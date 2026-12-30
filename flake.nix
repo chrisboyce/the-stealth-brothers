@@ -55,8 +55,31 @@
         name = "deploy-deck";
         # Remote commands are built on this side on purpose.
         excludeShellChecks = [ "SC2029" ];
-        runtimeInputs = [ pkgs.coreutils pkgs.openssh buildDeck ];
+        runtimeInputs = [ pkgs.coreutils pkgs.gnutar pkgs.jq pkgs.openssh pkgs.zstd buildDeck ];
         text = builtins.readFile ./scripts/deploy-deck.sh;
+      };
+
+      # Packaging and signing, built from the working copy with cargo.
+      xtask = pkgs.writeShellApplication {
+        name = "xtask";
+        runtimeInputs = [ toolchain pkgs.stdenv.cc ];
+        text = ''
+          root=$(jj root)
+          export CARGO_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/tsb/cargo-home"
+          exec cargo run --quiet --locked --manifest-path "$root/Cargo.toml" -p xtask -- "$@"
+        '';
+      };
+
+      secretScan = pkgs.writeShellApplication {
+        name = "secret-scan";
+        runtimeInputs = with pkgs; [ coreutils gitleaks gnugrep ];
+        text = builtins.readFile ./scripts/secret-scan.sh;
+      };
+
+      release = pkgs.writeShellApplication {
+        name = "release";
+        runtimeInputs = [ pkgs.coreutils pkgs.gh pkgs.gnused pkgs.jq pkgs.nix buildDeck secretScan xtask ];
+        text = builtins.readFile ./scripts/release.sh;
       };
 
       app = drv: { type = "app"; program = pkgs.lib.getExe drv; };
@@ -67,6 +90,9 @@
         deploy-deck = app deployDeck;
         fetch-sniper = app fetchSniper;
         check-binary = app checkBinary;
+        release = app release;
+        secret-scan = app secretScan;
+        xtask = app xtask;
       };
 
       devShells.${system}.default = pkgs.mkShell {

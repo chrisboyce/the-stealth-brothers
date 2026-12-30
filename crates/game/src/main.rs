@@ -6,6 +6,7 @@ mod perf;
 mod player;
 mod scene;
 mod startup_ok;
+mod update;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
@@ -24,6 +25,11 @@ pub const CHANGE: &str = match option_env!("TSB_CHANGE") {
 };
 
 fn main() {
+    // Lets the release script check what it built. No window, no log.
+    if std::env::args().any(|a| a == "--version") {
+        println!("build {BUILD} change {CHANGE} {}", update::describe_build());
+        return;
+    }
     info!("The Stealth Brothers build {BUILD} ({CHANGE})");
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -45,6 +51,9 @@ fn main() {
             beep::plugin,
             perf::plugin,
             startup_ok::plugin,
+            update::plugin,
         ))
         .run();
+    // The window and GPU are closed by now.
+    update::restart_if_asked();
 }

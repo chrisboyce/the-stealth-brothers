@@ -33,6 +33,9 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
   For other Decks, give their SSH names: `nix run .#deploy-deck -- steam-deck <friend's Deck>`. It also writes
   `tsb.desktop` if missing; add the game to Steam once with `steamos-add-to-steam ~/.local/share/tsb/tsb.desktop`.
 - `nix run .#build-deck`: Deck build only, into `dist/deck/tsb/`, plus binary checks.
+- `nix run .#release`: test, build, package and sign into `dist/release/N`. Publishes only with `--publish`, which needs Chris's OK each time.
+- `nix run .#secret-scan`: check tracked files and commit messages. Private words are listed in `~/.config/tsb/private-words`.
+- `nix run .#xtask -- serve DIR [--kbps N]`: serve a packaged release locally for trials; put its address in `~/.local/share/tsb/update-url` on the test install.
 - Deck logs: `~/.local/share/tsb/logs/last.log` on each Deck.
 
 ## Decisions
@@ -42,4 +45,6 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 
 ## Local state outside the repo (fun-time)
 
+- Update signing key: `~/.config/tsb/keys/update-signing.key`. Losing it means reinstalling every Deck by hand; never replace it.
+- GitHub release token: `~/.config/tsb/keys/github-token`. Never print either one.
 - Provisioning bundles: `~/.config/tsb/provision/` (never inside the repo).

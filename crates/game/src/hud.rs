@@ -33,6 +33,7 @@ fn update(
     gamepads: Query<&Gamepad>,
     windows: Query<&Window>,
     perf: Res<crate::perf::PerfSettings>,
+    update: Res<crate::update::Update>,
     mut hud: Query<&mut Text, With<HudText>>,
 ) {
     let fps = diagnostics
@@ -50,9 +51,10 @@ fn update(
         .unwrap_or_default();
 
     let mut s = format!(
-        "The Stealth Brothers  build {}  {}\n{fps:.0} fps  {frame_ms:.1} ms  {size}\n{}\n",
+        "The Stealth Brothers  build {}  {}\n{}\n{fps:.0} fps  {frame_ms:.1} ms  {size}\n{}\n",
         crate::BUILD,
         crate::CHANGE,
+        update.describe(),
         perf.describe(),
     );
     for g in &gamepads {

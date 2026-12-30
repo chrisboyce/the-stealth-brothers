@@ -5,6 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Release builds only: needs TSB_BUILD (a number) and TSB_UPDATE_KEY (the
+# public half of the signing key) at build time.
+self-update = []
+
 [dependencies]
 bevy.workspace = true
 tsb-launcher.workspace = true
+tsb-updater.workspace = true
