@@ -300,14 +300,14 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 
 - [x] After provisioning, joining takes one button press and no typing (Chris, 2026-12-30, on both Decks)
 - [ ] The Join button appears within 10 seconds of the other player starting
-- [ ] A device that is not in `peers.toml` is refused
+- [ ] A device that is not in `peers.toml` is refused. Tried on 2026-12-30 against a headless player on the Deck: the stranger saw nothing to join in 40 seconds, while a known device got in within 2.
 - [x] Works on the same Wi-Fi (Chris, 2026-12-30: direct, ping 18 ms median)
-- [ ] Works with the Deck on a phone hotspot and the other player on home internet. Chris, 2026-12-30: joined with no trouble and movement looked OK, but it was relayed (ping about 250 ms median, spikes of several seconds) and the connection went silent after about a minute, possibly from changing networks. Repeat for longer.
+- [ ] Works with the Deck on a phone hotspot and the other player on home internet. Chris, 2026-12-30: joined with no trouble and movement looked OK, but it was relayed (ping about 250 ms median, spikes of several seconds) and the connection dropped after about a minute, half a minute before the Deck changed networks. The home line was losing about 1 in 4 packets that day beyond the router. Repeat for 15 minutes on a good line.
 - [ ] **[2 Decks]** Works between the two real homes
 - [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. With 15-second timeouts, two headless players on the Decks (not a pass, nobody played) lost the connection 3 times in 15 minutes: 5 steady minutes at 200 ms, later minutes with up to 4 s median ping. The same pair on direct Wi-Fi held 6 ms with no loss for 3 minutes. Repeat on a better internet connection.
 - [x] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds (Chris, 2026-12-30: 2 and 5 seconds by the logs)
 - [x] Join a solo game in progress, leave, and rejoin (Chris, 2026-12-30)
-- [ ] Mismatched versions show "Update needed"
+- [ ] Mismatched versions show "Update needed". On 2026-12-30 a headless player on the Deck noticed the other version, both ways; the message on the screen is still to be seen.
 
 ### M3: Vehicle feel
 This is the biggest gameplay risk, so prove it before making content.
