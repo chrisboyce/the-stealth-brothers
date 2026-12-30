@@ -34,7 +34,10 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
   `tsb.desktop` if missing; add the game to Steam once with `steamos-add-to-steam ~/.local/share/tsb/tsb.desktop`.
 - `nix run .#build-deck`: Deck build only, into `dist/deck/tsb/`, plus binary checks.
 - `nix run .#provision`: identity keys, in `~/.config/tsb/provision/`. `-- add FOLDER --name NAME [--ssh NAME]` makes a device, `-- install [FOLDER]` copies its files over SSH. Never replaces a key.
-- Bot, as a second player: `TSB_HOME=~/.config/tsb/provision/bot target/debug/tsb --bot host|join [--relay-only|--same-network] [--protocol N]`. Do not leave it running: it takes the free place in Chris's game.
+- Bot, as a second player: `TSB_HOME=~/.config/tsb/provision/bot target/debug/tsb --bot host|join [--relay-only|--same-network] [--protocol N]`. Do not leave it running: it takes the free place in Chris's game. Wrap it in `timeout`.
+  Add `--drive` (waits at the green car's wheel until someone takes its gun, then laps the track), `--gun` (gunner in a driven car) or `--ram` (runs a free car into the driven one).
+  `--delay MS` holds back what it sends, with jitter.
+- Pictures and frame times without a window: `VK_ICD_FILENAMES=$TSB_SOFTWARE_VULKAN target/debug/tsb --pictures DIR` in `nix develop`. On a Deck, leave out the variable.
 - `nix run .#release`: test, build, package and sign into `dist/release/N`. Publishes only with `--publish`, which needs Chris's OK each time.
 - `nix run .#secret-scan`: check tracked files and commit messages. Private words are listed in `~/.config/tsb/private-words`.
 - `nix run .#xtask -- serve DIR [--kbps N] [--lan]`: serve a packaged release for trials; put its address in `~/.local/share/tsb/update-url` on the test install, and remove it afterwards.

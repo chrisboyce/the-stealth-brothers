@@ -312,17 +312,34 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 ### M3: Vehicle feel
 This is the biggest gameplay risk, so prove it before making content.
 
-- [ ] One vehicle that is fun to drive alone
+- [x] One vehicle that is fun to drive alone (Chris, on the Deck, 2026-12-30: "Driving and sliding all feel fun and responsive")
 - [ ] Both players can enter, exit, drive and shoot from it
 - [ ] Gunner aim is steady at top speed with 100 ms of added latency
 - [ ] Ramming each other looks acceptable on both screens
+
+How it works:
+
+- A car has a driver's seat and a gunner's seat. The host hands out seats. The driver's device simulates the car; the host simulates empty cars.
+- Everyone else shows a car about 100 ms in the past, blended from the driver's updates. It stays a solid body, pulled to the reported position by a spring, so it gives way when rammed and then settles where its driver says it is.
+- The gun is steadied against the world: it does not turn or tilt with the car. Chris likes this; keep it.
+- Keep both views, first-person and chase, on R3 (Chris, 2026-12-30).
+- Driving help ("full" or "a little" in the menu) keeps the car upright and out of spins. A flipped car rights itself after a second.
+- The car changed the protocol to version 2, so both Decks must be updated together.
+
+Measured so far. None of this passes the open checks:
+
+- On both Decks, same Wi-Fi, 2026-12-30: Chris saw no jitter on the other Deck's view of the car being driven around. No added latency.
+- Bots between the two Decks, 100 ms and jitter added to the driver's updates: stayed connected with 0% loss, up to 22 m/s, and the gunner bot kept targets down.
+- Bots between the two Decks, ramming a standing car with the delay on both sides: the struck car was pushed and both Decks agreed on where it came to rest. Two moving cars have only been rammed in the simulated-network test.
+- Simulated 100 ms, 20 ms jitter and 2% loss, on `fun-time`: the gunner's view shook 2.6 mm (median) and 13.8 mm (99th percentile), against the driver's own 1.7 and 13.0.
+- Drawing the course with `--pictures`: 3.9 to 4.0 ms a frame (median), 5.1 to 6.1 ms (99th percentile) on the Decks. This leaves out the screen, HUD, sound and network.
 
 ### M4: First real game loop
 One arena, one weapon, one vehicle and one enemy type, playable solo with drop-in join. Include the friendly-fire toggle. Ship it to the friend through the updater, then decide what the game becomes.
 
 ## 10. Testing
 
-- The game has a `--bot` mode with no graphics that can host or join and walk about (later: drive and shoot). It runs on `fun-time`.
+- The game has a `--bot` mode with no graphics that can host or join, walk about, drive, shoot and ram. It runs on `fun-time`.
 - `sim` runs headless with a fixed timestep and seeded randomness.
 - Network tests use an in-process transport and must not contact public relays.
 - Run regular tests with 100 ms latency, 20 ms jitter and 2% loss.
