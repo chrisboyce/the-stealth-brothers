@@ -70,6 +70,12 @@
         '';
       };
 
+      provision = pkgs.writeShellApplication {
+        name = "provision";
+        runtimeInputs = [ pkgs.openssh xtask ];
+        text = ''exec xtask provision "$@"'';
+      };
+
       secretScan = pkgs.writeShellApplication {
         name = "secret-scan";
         runtimeInputs = with pkgs; [ coreutils gitleaks gnugrep ];
@@ -90,6 +96,7 @@
         deploy-deck = app deployDeck;
         fetch-sniper = app fetchSniper;
         check-binary = app checkBinary;
+        provision = app provision;
         release = app release;
         secret-scan = app secretScan;
         xtask = app xtask;

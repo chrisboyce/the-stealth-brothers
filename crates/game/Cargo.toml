@@ -13,4 +13,5 @@ self-update = []
 [dependencies]
 bevy.workspace = true
 tsb-launcher.workspace = true
+tsb-net.workspace = true
 tsb-updater.workspace = true

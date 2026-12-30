@@ -41,7 +41,7 @@ Handoff for the Claude Code session. Work through the milestones in order. Do no
 | Hosting | GitHub Releases on the public repo |
 | Server | None for now |
 
-These crate versions were checked together on 2026-12-26: Cargo resolves them to a single Bevy (0.20.1) and a single iroh (1.7.0). They were compiled together on 2026-12-29, on `fun-time` and in the sniper container. Physics steps and all the networking plugins start; nothing has connected over a network yet (M2). Bevy 0.20.1 needs Rust 1.97.1 or newer.
+These crate versions were checked together on 2026-12-26: Cargo resolves them to a single Bevy (0.20.1) and a single iroh (1.7.0). They were compiled together on 2026-12-29, on `fun-time` and in the sniper container. Physics steps and all the networking plugins start; two headless games played together through them, over the internet, the same day. Bevy 0.20.1 needs Rust 1.97.1 or newer.
 
 If the container turns out to be painful, `cargo-zigbuild` targeting glibc 2.31 is the fallback. Either way, the binary checks in section 6 decide.
 
@@ -102,12 +102,19 @@ This keeps controls instant without prediction and rollback. It works because th
 - Reliable: shots that hit, damage, enter/exit vehicle, spawns, joins.
 - Put the protocol version in the ALPN, such as `tsb/3`. On mismatch, show "Update needed".
 
+### Seeing who is playing
+
+- A presence check has its own ALPN, `tsb-presence/1`, whose answer (protocol version, playing, room for you) never changes format. So "Update needed" shows in the menu, before anyone presses Join.
+- It is answered while refusing the connection, before the game hears of it. Devices not in `peers.toml` are refused at the same point and learn nothing.
+- Whoever asks is awake, so being asked makes a game ask back at once. That must happen only once per round: two games setting each other off flooded the relay and made it throttle them.
+- A connection with nothing arriving for 6 seconds is dead. The guest then dials again until it works or the player stops waiting. After sleep (seen as a gap in CLOCK_BOOTTIME) both sides drop old connections at once.
+
 ### Identity: pre-loaded, never typed
 
 Each device has a permanent iroh key, so its ID never changes, even when its IP address does. Chris creates everything once on `fun-time` with `nix run .#provision`:
 
 1. Generate a key for each device: Chris's Deck, the friend's Deck and the `fun-time` bot.
-2. Write one setup bundle per device, containing the installer, that device's own `identity.key`, and a `peers.toml` listing the names and IDs of the others.
+2. Write one setup bundle per device, containing the installer, that device's own `identity.key`, and a `peers.toml` listing the names and IDs of the others. (Not built yet: the installer. Both Decks already have the game, so `provision install` copies the other two files over SSH.)
 3. Save the bundles outside the repo, in `~/.config/tsb/provision/`. The command must refuse to write inside the repo.
 
 Rules:
@@ -283,6 +290,11 @@ Built on 2026-12-29. On `fun-time`, with the Deck binaries and a local server: b
 ### M2: Networking
 One capsule per player in the test scene, with ping, packet loss and direct/relayed shown on screen. Never show IDs or addresses.
 
+Built on 2026-12-29. Automated tests cover joining a game in progress, leaving and rejoining, a full game, a stranger, mismatched versions, and smooth movement with 100 ms latency, 20 ms jitter and 2% loss. Two bots on `fun-time` found each other through the public relays in 0.4 to 3.7 seconds (7 tries), and reconnected within a second of either one waking from a 20-second stop. That is not proof for the items below, which need the Decks. Things to know:
+- The free relays throttle heavy senders, and n0 calls them suitable for development and hobby use only. The game sends under 3 kB/s with two players.
+- Test builds have a "Connection test" button in the menus that forces the relay. Releases do not.
+- The game logs ping, loss and path once a minute, so long sessions can be read back from `last.log`.
+
 - [ ] After provisioning, joining takes one button press and no typing
 - [ ] The Join button appears within 10 seconds of the other player starting
 - [ ] A device that is not in `peers.toml` is refused
@@ -307,7 +319,7 @@ One arena, one weapon, one vehicle and one enemy type, playable solo with drop-i
 
 ## 10. Testing
 
-- The game has a `--bot` mode with no graphics that can host or join, drive and shoot. It runs on `fun-time`.
+- The game has a `--bot` mode with no graphics that can host or join and walk about (later: drive and shoot). It runs on `fun-time`.
 - `sim` runs headless with a fixed timestep and seeded randomness.
 - Network tests use an in-process transport and must not contact public relays.
 - Run regular tests with 100 ms latency, 20 ms jitter and 2% loss.

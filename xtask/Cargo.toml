@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 sha2.workspace = true
 tar.workspace = true
+toml.workspace = true
 tsb-launcher.workspace = true
 tsb-updater.workspace = true
 zstd = "0.13"

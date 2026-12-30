@@ -3,6 +3,7 @@
 
 mod key;
 mod package;
+mod provision;
 mod serve;
 
 use std::process::ExitCode;
@@ -14,7 +15,11 @@ const USAGE: &str = "usage:
                                        archive DIR, then write and sign the manifest
   xtask serve DIR [--port N] [--kbps N] [--lan]
                                        serve a packaged release on this machine, or on the
-                                       local network with --lan";
+                                       local network with --lan
+  xtask provision add FOLDER --name NAME [--ssh SSH-NAME]
+                                       create a device's key; NAME is what others see
+  xtask provision                      write everyone's peers.toml again
+  xtask provision install [FOLDER...]  copy the files to the devices over SSH";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -24,6 +29,7 @@ fn main() -> ExitCode {
         Some("keygen") => key::generate(),
         Some("pubkey") => key::print_public(),
         Some("package") => package::run(&args[1..]),
+        Some("provision") => provision::run(&args[1..]),
         Some("serve") => serve::run(&args[1..]),
         _ => Err(USAGE.into()),
     };

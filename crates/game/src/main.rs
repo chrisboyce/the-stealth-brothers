@@ -1,7 +1,13 @@
 //! The Stealth Brothers: game entry point.
 
+// Bevy systems and queries are long by nature.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 mod beep;
+mod bot;
 mod hud;
+mod menu;
+mod others;
 mod perf;
 mod player;
 mod scene;
@@ -9,6 +15,7 @@ mod startup_ok;
 mod update;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 
@@ -24,29 +31,63 @@ pub const CHANGE: &str = match option_env!("TSB_CHANGE") {
     None => "unknown",
 };
 
-fn main() {
+/// Keeps IDs and addresses, which iroh logs freely, out of the log.
+const LOG_FILTER: &str = "info,wgpu=error,naga=warn,iroh=error,noq=error,noq_proto=error,\
+    noq_udp=error,aeronet_iroh=error,portmapper=error,netwatch=error,hickory_resolver=error,\
+    hickory_proto=error,iroh_relay=error,iroh_dns=error";
+
+fn main() -> AppExit {
     // Lets the release script check what it built. No window, no log.
     if std::env::args().any(|a| a == "--version") {
         println!("build {BUILD} change {CHANGE} {}", update::describe_build());
-        return;
+        return AppExit::Success;
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--bot") {
+        return bot::run(&args[1..]).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            AppExit::error()
+        });
+    }
+    // Problems with the keys must not keep anyone from playing alone.
+    let (identity, key_problem) = match tsb_launcher::Install::from_env() {
+        Some(install) => match tsb_net::Identity::load(&install.home) {
+            Ok(identity) => (identity, None),
+            Err(e) => (None, Some(e)),
+        },
+        None => (None, None),
+    };
     info!("The Stealth Brothers build {BUILD} ({CHANGE})");
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "The Stealth Brothers".into(),
-                // The Deck's native size. Ignore the guessed scale factor so
-                // one UI pixel is one screen pixel.
-                resolution: WindowResolution::new(1280, 800).with_scale_factor_override(1.0),
-                present_mode: PresentMode::AutoVsync,
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(LogPlugin {
+                filter: LOG_FILTER.into(),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "The Stealth Brothers".into(),
+                    // The Deck's native size. Ignore the guessed scale factor so
+                    // one UI pixel is one screen pixel.
+                    resolution: WindowResolution::new(1280, 800).with_scale_factor_override(1.0),
+                    present_mode: PresentMode::AutoVsync,
+                    ..default()
+                }),
                 ..default()
             }),
-            ..default()
-        }))
+    );
+    if let Some(e) = key_problem {
+        error!("cannot play with others: {e}");
+    }
+    let exit = app
+        .add_plugins(tsb_net::NetPlugin(tsb_net::Options::new(identity)))
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins((
             scene::plugin,
             player::plugin,
+            others::plugin,
+            menu::plugin,
             hud::plugin,
             beep::plugin,
             perf::plugin,
@@ -56,4 +97,5 @@ fn main() {
         .run();
     // The window and GPU are closed by now.
     update::restart_if_asked();
+    exit
 }

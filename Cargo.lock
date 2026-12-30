@@ -8056,6 +8056,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "tsb-launcher",
+ "tsb-net",
  "tsb-updater",
 ]
 
@@ -8071,11 +8072,18 @@ dependencies = [
 name = "tsb-net"
 version = "0.1.0"
 dependencies = [
+ "aeronet_io",
  "aeronet_iroh",
  "aeronet_replicon",
+ "aeronet_transport",
  "bevy",
  "bevy_replicon",
  "iroh",
+ "rustix 1.1.7",
+ "serde",
+ "tokio",
+ "toml",
+ "tsb-updater",
 ]
 
 [[package]]
@@ -9344,6 +9352,7 @@ version = "0.1.0"
 dependencies = [
  "sha2",
  "tar",
+ "toml",
  "tsb-launcher",
  "tsb-updater",
  "zstd",

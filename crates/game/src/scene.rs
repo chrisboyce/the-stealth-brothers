@@ -1,7 +1,9 @@
-//! M0 test scene: a floor, some walls, 50 moving cubes and one shadowed light.
+//! Test scene: a floor, some walls, 50 moving cubes and one shadowed light. The
+//! cubes follow the game clock, so everyone in a game sees them in the same place.
 
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
+use tsb_net::WorldTime;
 
 /// How many moving objects the M0 performance check asks for.
 pub const MOVING_OBJECTS: usize = 50;
@@ -82,8 +84,8 @@ fn setup(
     }
 }
 
-fn move_objects(time: Res<Time>, mut movers: Query<(&Mover, &mut Transform)>) {
-    let t = time.elapsed_secs();
+fn move_objects(time: Res<WorldTime>, mut movers: Query<(&Mover, &mut Transform)>) {
+    let t = time.0;
     for (m, mut transform) in &mut movers {
         let a = m.phase + t * m.speed;
         transform.translation = m.centre

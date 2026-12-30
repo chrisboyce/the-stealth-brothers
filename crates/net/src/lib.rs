@@ -1,32 +1,57 @@
-//! iroh, identity and protocol (PLAN.md section 5). Empty until M2.
+//! iroh, identity and protocol (PLAN.md section 5).
+//!
+//! The game talks to this crate through [`Net`] (what is going on),
+//! [`NetCommand`] (what the player wants) and [`MyView`] (where the player
+//! is). Playing alone is hosting with nobody else in the game.
 
+// Bevy systems and queries are long by nature.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
+pub mod door;
+pub mod identity;
+pub mod link;
+pub mod motion;
+pub mod players;
+mod sigterm;
 #[cfg(test)]
-mod tests {
-    use aeronet_iroh::IrohPlugin;
-    use aeronet_replicon::{
-        client::AeronetRepliconClientPlugin, server::AeronetRepliconServerPlugin,
-    };
-    use bevy::prelude::*;
-    use bevy::state::app::StatesPlugin;
-    use bevy_replicon::prelude::*;
+mod testing;
+#[cfg(test)]
+mod tests;
 
-    /// The pinned networking and Bevy versions work together: every plugin
-    /// starts and runs. Opens no endpoint, so nothing touches the network.
-    #[test]
-    fn plugins_start_together() {
-        let mut app = App::new();
+pub use identity::Identity;
+pub use link::{LinkInfo, Net, NetCommand, Options, PeerStatus, Phase, Reach, route};
+pub use motion::View;
+pub use players::{LocalPlayer, MyView, Player, Shown, WorldTime};
+pub use tsb_updater::PROTOCOL_VERSION;
+
+use aeronet_replicon::{client::AeronetRepliconClientPlugin, server::AeronetRepliconServerPlugin};
+use bevy::prelude::*;
+use bevy::state::app::StatesPlugin;
+use bevy_replicon::prelude::*;
+
+/// Players in one game, the host included.
+pub const MAX_PLAYERS: usize = 2;
+
+/// Everything both devices must agree on, plus the connection itself.
+pub struct NetPlugin(pub Options);
+
+impl Plugin for NetPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<StatesPlugin>() {
+            app.add_plugins(StatesPlugin);
+        }
         app.add_plugins((
-            MinimalPlugins,
-            StatesPlugin,
-            RepliconPlugins,
-            IrohPlugin,
+            RepliconPlugins.set(ServerPlugin {
+                // `players` ticks it, by real time, so that pausing the game
+                // does not stop the network.
+                tick_schedule: None,
+                ..default()
+            }),
             AeronetRepliconClientPlugin,
             AeronetRepliconServerPlugin,
+            link::LinkPlugin(self.0.clone()),
+            players::plugin,
+            sigterm::plugin,
         ));
-        app.finish();
-        app.cleanup();
-        for _ in 0..3 {
-            app.update();
-        }
     }
 }

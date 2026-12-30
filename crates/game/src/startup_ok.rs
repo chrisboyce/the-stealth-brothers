@@ -1,6 +1,6 @@
 //! Tell the launcher this start worked, so it does not roll back the build.
-//! PLAN.md: reset the failed-start counter after 10 seconds at the menu. There
-//! is no menu yet, so this counts from start-up.
+//! PLAN.md: reset the failed-start counter after 10 seconds at the menu. It
+//! counts from start-up, whether or not the player stays at the menu.
 
 use bevy::prelude::*;
 use tsb_launcher::Install;
@@ -15,7 +15,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Update, mark_started);
 }
 
-fn mark_started(mut commands: Commands, time: Res<Time>, mut done: Local<bool>) {
+fn mark_started(mut commands: Commands, time: Res<Time<Real>>, mut done: Local<bool>) {
     if *done || time.elapsed_secs() < GOOD_AFTER_SECS {
         return;
     }

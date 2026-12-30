@@ -1,0 +1,183 @@
+//! Smooth motion for things another device controls. States arrive about 30
+//! times a second, unevenly, and some never do, so they are drawn slightly in
+//! the past, between two states that have already arrived.
+
+use bevy::prelude::*;
+use std::collections::VecDeque;
+
+/// How far in the past to draw, on top of the network's own delay. Covers one
+/// lost state plus the jitter.
+const DELAY: f64 = 0.1;
+/// Keep moving this long past the newest state before standing still.
+const MAX_EXTRAPOLATION: f64 = 0.1;
+/// Correct the playback clock by running it at most this much faster or slower.
+const MAX_SLEW: f64 = 0.2;
+/// Set the playback clock at once when it is further off than this.
+const RESYNC: f64 = 0.3;
+/// A jump longer than this in one state is a teleport, not movement.
+const TELEPORT: f32 = 5.0;
+/// States kept, about two seconds of them.
+const KEEP: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct View {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl View {
+    /// `t` above 1 continues the movement.
+    fn blend(&self, to: &View, t: f32) -> View {
+        let turn = (to.yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        View {
+            position: self.position + (to.position - self.position) * t,
+            yaw: self.yaw + turn * t.min(1.0),
+            pitch: self.pitch + (to.pitch - self.pitch) * t.min(1.0),
+        }
+    }
+}
+
+#[derive(Component, Debug, Default)]
+pub struct Motion {
+    /// Sender's clock in seconds, local arrival time, state. Oldest first.
+    states: VecDeque<(f64, f64, View)>,
+    /// When it was last drawn, and the sender's time drawn then.
+    playing: Option<(f64, f64)>,
+}
+
+impl Motion {
+    pub fn push(&mut self, sent_ms: u32, now: f64, view: View) {
+        let sent = f64::from(sent_ms) / 1000.0;
+        if let Some((newest, _, last)) = self.states.back() {
+            if sent <= *newest {
+                return;
+            }
+            if last.position.distance(view.position) > TELEPORT {
+                self.states.clear();
+            }
+        }
+        self.states.push_back((sent, now, view));
+        if self.states.len() > KEEP {
+            self.states.pop_front();
+        }
+    }
+
+    pub fn sample(&mut self, now: f64) -> Option<View> {
+        // The quickest recent trip tells how the sender's clock relates to ours.
+        let offset = self
+            .states
+            .iter()
+            .map(|(sent, arrived, _)| arrived - sent)
+            .reduce(f64::min)?;
+        let target = now - offset - DELAY;
+        // The estimate jumps a little as trips get quicker or slower. Steer
+        // towards it, so that nobody is seen to skip or step back.
+        let time = match self.playing {
+            Some((then, time)) if (target - time - (now - then)).abs() < RESYNC => {
+                let error = target - time - (now - then);
+                time + (now - then) * (1.0 + error.clamp(-MAX_SLEW, MAX_SLEW))
+            }
+            _ => target,
+        };
+        self.playing = Some((now, time));
+
+        let after = self.states.partition_point(|(sent, ..)| *sent <= time);
+        let (from, to) = match (after, self.states.len()) {
+            (_, 1) | (0, _) => return Some(self.states[0].2),
+            (i, len) if i == len => (&self.states[len - 2], &self.states[len - 1]),
+            (i, _) => (&self.states[i - 1], &self.states[i]),
+        };
+        let time = time.min(to.0 + MAX_EXTRAPOLATION);
+        Some(
+            from.2
+                .blend(&to.2, ((time - from.0) / (to.0 - from.0)) as f32),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEED: f32 = 10.0;
+
+    fn at(t: f64) -> View {
+        View {
+            position: Vec3::X * SPEED * t as f32,
+            ..default()
+        }
+    }
+
+    /// Walk at a steady speed over a link with 100 ms latency, 20 ms jitter
+    /// and 2% loss, and look at every frame drawn.
+    #[test]
+    fn steady_movement_stays_steady_on_a_bad_link() {
+        let mut random = crate::testing::Random::new(1);
+        let mut arrivals = Vec::new();
+        for i in 0..600u32 {
+            let sent_ms = 5_000 + i * 1000 / 30;
+            if random.unit() < 0.02 {
+                continue;
+            }
+            let sent = f64::from(sent_ms) / 1000.0;
+            arrivals.push((sent + 0.08 + random.unit() * 0.04, sent_ms, at(sent)));
+        }
+        arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut motion = Motion::default();
+        let mut arrivals = arrivals.into_iter().peekable();
+        let frame = 1.0 / 60.0;
+        let mut last: Option<Vec3> = None;
+        for i in 0..1200 {
+            let now = 5.0 + f64::from(i) * frame;
+            while let Some((arrived, sent_ms, view)) = arrivals.next_if(|a| a.0 <= now) {
+                motion.push(sent_ms, arrived, view);
+            }
+            let Some(view) = motion.sample(now) else {
+                continue;
+            };
+            // Skip the start, while the clock offset settles.
+            if let Some(last) = last.filter(|_| i > 120 && i < 1190) {
+                let step = (view.position.x - last.x) / frame as f32;
+                assert!((step - SPEED).abs() < SPEED * 0.4, "frame {i}: {step} m/s");
+            }
+            last = Some(view.position);
+        }
+    }
+
+    #[test]
+    fn stands_still_when_nothing_arrives() {
+        let mut motion = Motion::default();
+        for i in 0..10u32 {
+            let t = f64::from(i) * 0.033;
+            motion.push(i * 33, t, at(t));
+        }
+        let soon = motion.sample(1.0).unwrap();
+        assert_eq!(Some(soon), motion.sample(60.0));
+        assert!(soon.position.x <= SPEED * (0.3 + MAX_EXTRAPOLATION as f32));
+    }
+
+    #[test]
+    fn turns_the_short_way_round() {
+        let from = View {
+            yaw: 3.0,
+            ..default()
+        };
+        let to = View {
+            yaw: -3.0,
+            ..default()
+        };
+        let mid = from.blend(&to, 0.5).yaw;
+        assert!((mid.abs() - std::f32::consts::PI).abs() < 0.01, "{mid}");
+    }
+
+    #[test]
+    fn does_not_glide_through_a_teleport() {
+        let mut motion = Motion::default();
+        motion.push(0, 0.0, at(0.0));
+        motion.push(33, 0.033, at(100.0));
+        assert_eq!(motion.sample(0.05).unwrap(), at(100.0));
+    }
+}

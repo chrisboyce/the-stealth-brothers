@@ -37,6 +37,9 @@ const RELEASE: Option<Release> = Some(Release {
 #[cfg(not(feature = "self-update"))]
 const RELEASE: Option<Release> = None;
 
+/// Builds that `deploy-deck` makes, as opposed to releases.
+pub const IS_TEST_BUILD: bool = RELEASE.is_none();
+
 /// Set just before the app exits, when the player asked to restart.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -49,7 +52,6 @@ pub fn plugin(app: &mut App) {
                 start.run_if(resource_added::<StartIsGood>),
                 poll,
                 show_prompt,
-                restart_on_button,
             )
                 .chain(),
         );
@@ -75,7 +77,7 @@ impl Update {
         }
     }
 
-    fn ready(&self) -> bool {
+    pub fn ready(&self) -> bool {
         matches!(self.status, Some(Status::Ready { .. }))
     }
 }
@@ -136,7 +138,7 @@ fn spawn_prompt(mut commands: Commands) {
         Visibility::Hidden,
         Prompt,
         children![(
-            Text::new("Restart to update: press the Menu button"),
+            Text::new("Update ready: press the Menu button"),
             TextFont {
                 font_size: FontSize::Px(28.0),
                 ..default()
@@ -146,8 +148,13 @@ fn spawn_prompt(mut commands: Commands) {
     ));
 }
 
-fn show_prompt(update: Res<Update>, mut prompt: Query<&mut Visibility, With<Prompt>>) {
-    let wanted = if update.ready() {
+/// Only while playing: the menus have a button for it.
+fn show_prompt(
+    update: Res<Update>,
+    menu: Res<crate::menu::Menu>,
+    mut prompt: Query<&mut Visibility, With<Prompt>>,
+) {
+    let wanted = if update.ready() && !menu.is_open() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -157,22 +164,11 @@ fn show_prompt(update: Res<Update>, mut prompt: Query<&mut Visibility, With<Prom
     }
 }
 
-/// The Menu button (`Start` to Bevy), or Enter on a desktop.
-fn restart_on_button(
-    update: Res<Update>,
-    gamepads: Query<&Gamepad>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    let pressed = gamepads
-        .iter()
-        .any(|g| g.just_pressed(GamepadButton::Start))
-        || keys.is_some_and(|k| k.just_pressed(KeyCode::Enter));
-    if pressed && update.ready() {
-        info!("restarting to update");
-        RESTART.store(true, Ordering::Relaxed);
-        exit.write(AppExit::Success);
-    }
+/// Leave the game and start the new build.
+pub fn restart(exit: &mut MessageWriter<AppExit>) {
+    info!("restarting to update");
+    RESTART.store(true, Ordering::Relaxed);
+    exit.write(AppExit::Success);
 }
 
 /// Become the launcher again, still as the process Steam started.
@@ -186,37 +182,5 @@ pub fn restart_if_asked() {
             .args(std::env::args_os().skip(1))
             .exec();
         eprintln!("could not restart {}: {error}", launcher.display());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn app(status: Status) -> App {
-        let mut app = App::new();
-        app.add_message::<AppExit>()
-            .insert_resource(Update {
-                updater: None,
-                status: Some(status),
-            })
-            .init_resource::<ButtonInput<KeyCode>>()
-            .add_systems(bevy::app::Update, restart_on_button);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
-        app.update();
-        app
-    }
-
-    #[test]
-    fn restarts_only_when_an_update_is_ready() {
-        assert!(app(Status::UpToDate).should_exit().is_none());
-        let downloading = Status::Downloading {
-            build: 2,
-            percent: 50,
-        };
-        assert!(app(downloading).should_exit().is_none());
-        assert!(app(Status::Ready { build: 2 }).should_exit().is_some());
     }
 }
