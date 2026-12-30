@@ -9,12 +9,17 @@ use bevy::time::common_conditions::on_real_timer;
 use bevy_replicon::prelude::*;
 use bevy_replicon::server::increment_tick;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 pub const SEND_EVERY: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const CLOCK_EVERY: Duration = Duration::from_secs(1);
-/// Follow the host's clock when further off than this.
-const CLOCK_SLACK: f32 = 0.15;
+/// Host clock messages to look back over.
+const CLOCK_MEMORY: usize = 10;
+/// Follow the host's clock by running at most this much faster or slower.
+const CLOCK_SLEW: f32 = 0.1;
+/// Set the clock at once when it is further off than this.
+const CLOCK_JUMP: f32 = 2.0;
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Player {
@@ -282,18 +287,62 @@ fn follow_others(
     }
 }
 
+/// How far the host's clock is ahead of this device's, from the clock messages.
+#[derive(Default)]
+struct ClockOffset {
+    recent: VecDeque<f64>,
+    /// The clock has been set since the connection was made.
+    set: bool,
+}
+
+impl ClockOffset {
+    fn heard(&mut self, host: f32, now: f64) {
+        self.recent.push_back(f64::from(host) - now);
+        if self.recent.len() > CLOCK_MEMORY {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The next time to show. Every message is late, and some are very late:
+    /// the least late one is right. Steers towards that, because everything
+    /// that moves by the clock would jump along with it.
+    fn step(&mut self, shown: f32, delta: f32, now: f64) -> f32 {
+        let next = shown + delta;
+        let Some(offset) = self.recent.iter().copied().reduce(f64::max) else {
+            return next;
+        };
+        let target = (now + offset) as f32;
+        let error = target - next;
+        if !std::mem::replace(&mut self.set, true) || error.abs() > CLOCK_JUMP {
+            return target;
+        }
+        next + error.clamp(-CLOCK_SLEW * delta, CLOCK_SLEW * delta)
+    }
+}
+
 fn run_clock(
     net: Res<Net>,
     time: Res<Time>,
+    real: Res<Time<Real>>,
     mut world: ResMut<WorldTime>,
-    clocks: Query<&WorldClock, Changed<WorldClock>>,
+    clocks: Query<Ref<WorldClock>>,
+    mut offset: Local<ClockOffset>,
 ) {
-    world.0 += time.delta_secs();
-    if net.phase() != Phase::Hosting
-        && let Ok(clock) = clocks.single()
-        && (clock.0 - world.0).abs() > CLOCK_SLACK
-    {
-        world.0 = clock.0;
+    if net.phase() == Phase::Hosting {
+        world.0 += time.delta_secs();
+        return;
+    }
+    let now = real.elapsed_secs_f64();
+    if let Ok(clock) = clocks.single() {
+        if clock.is_added() {
+            *offset = default();
+        }
+        if clock.is_changed() {
+            offset.heard(clock.0, now);
+        }
+        world.0 = offset.step(world.0, real.delta_secs(), now);
+    } else {
+        world.0 += time.delta_secs();
     }
 }
 
@@ -302,5 +351,38 @@ fn share_clock(net: Res<Net>, world: Res<WorldTime>, mut clocks: Query<&mut Worl
         for mut clock in &mut clocks {
             clock.0 = world.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clock messages that arrive 0.05 to 1.5 seconds late.
+    #[test]
+    fn late_clock_messages_do_not_make_the_world_jump() {
+        let mut random = crate::testing::Random::new(3);
+        let mut arrivals: Vec<_> = (0..60)
+            .map(|i| (f64::from(i) + 0.05 + random.unit().powi(2) * 1.45, i as f32))
+            .collect();
+        arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut arrivals = arrivals.into_iter().peekable();
+
+        let (mut offset, mut shown) = (ClockOffset::default(), 0.0);
+        let delta = 1.0 / 60.0;
+        for frame in 0..3600 {
+            let now = f64::from(frame) / 60.0;
+            while let Some((at, host)) = arrivals.next_if(|a| a.0 <= now) {
+                offset.heard(host, at);
+            }
+            let was_set = offset.set;
+            let next = offset.step(shown, delta, now);
+            if was_set {
+                let speed = (next - shown) / delta;
+                assert!((0.88..1.12).contains(&speed), "frame {frame}: {speed}");
+            }
+            shown = next;
+        }
+        assert!((shown - 60.0).abs() < 0.4, "{shown}");
     }
 }

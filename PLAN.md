@@ -107,7 +107,9 @@ This keeps controls instant without prediction and rollback. It works because th
 - A presence check has its own ALPN, `tsb-presence/1`, whose answer (protocol version, playing, room for you) never changes format. So "Update needed" shows in the menu, before anyone presses Join.
 - It is answered while refusing the connection, before the game hears of it. Devices not in `peers.toml` are refused at the same point and learn nothing.
 - Whoever asks is awake, so being asked makes a game ask back at once. That must happen only once per round: two games setting each other off flooded the relay and made it throttle them.
-- A connection with nothing arriving for 6 seconds is dead. The guest then dials again until it works or the player stops waiting. After sleep (seen as a gap in CLOCK_BOOTTIME) both sides drop old connections at once.
+- A connection with nothing arriving for 15 seconds is dead. On a bad line a relayed one can stand still for several seconds and go on; 6 seconds dropped it far too often. The guest then dials again until it works or the player stops waiting. After sleep (seen as a gap in CLOCK_BOOTTIME) both sides drop old connections at once.
+- Questions and answers get lost too. The last answer counts for 25 seconds, so that the Join button does not come and go.
+- The guest follows the host's game clock by running slightly faster or slower. Setting it from every (late) message made everything that moves by it jump.
 
 ### Identity: pre-loaded, never typed
 
@@ -295,14 +297,14 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 - Test builds have a "Connection test" button in the menus that forces the relay. Releases do not.
 - The game logs ping, loss and path once a minute, so long sessions can be read back from `last.log`.
 
-- [ ] After provisioning, joining takes one button press and no typing
+- [x] After provisioning, joining takes one button press and no typing (Chris, 2026-12-30, on both Decks)
 - [ ] The Join button appears within 10 seconds of the other player starting
 - [ ] A device that is not in `peers.toml` is refused
-- [ ] Works on the same Wi-Fi
+- [x] Works on the same Wi-Fi (Chris, 2026-12-30: direct, ping 18 ms median)
 - [ ] Works with the Deck on a phone hotspot and the other player on home internet
 - [ ] **[2 Decks]** Works between the two real homes
-- [ ] Playable for 15 minutes with the relay forced; record the ping
-- [ ] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds
+- [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. Timeouts changed since; to be repeated.
+- [x] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds (Chris, 2026-12-30: 2 and 5 seconds by the logs)
 - [ ] Join a solo game in progress, leave, and rejoin
 - [ ] Mismatched versions show "Update needed"
 

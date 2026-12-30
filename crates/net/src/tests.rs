@@ -179,6 +179,25 @@ fn the_session_ends_when_the_host_leaves() {
     run(&mut [&mut a, &mut b], |g| status(g[1]) == PeerStatus::Idle);
 }
 
+/// Questions get lost on bad Wi-Fi. That must not take the Join button away.
+#[test]
+fn a_few_lost_answers_do_not_hide_the_join_button() {
+    let lookup = MemoryLookup::new();
+    let mut a = game(1, &[2], &lookup);
+    let mut b = game(2, &[1], &lookup);
+    say(&mut a, NetCommand::Host);
+    run(&mut [&mut a, &mut b], |g| {
+        status(g[1]) == PeerStatus::CanJoin
+    });
+    drop(a);
+    let gone = Instant::now();
+    // Longer than one round of questions that nobody answers.
+    run(&mut [&mut b], |g| {
+        assert_eq!(status(g[0]), PeerStatus::CanJoin);
+        gone.elapsed() > Duration::from_secs(14)
+    });
+}
+
 #[test]
 fn quitting_tells_the_other_side() {
     let (mut a, mut b, _) = together();
@@ -382,10 +401,10 @@ fn players_move_smoothly_over_a_bad_link() {
     let connected = |app: &App, session| app.world().get::<Session>(session).is_some();
     assert!(connected(&a, near) && connected(&b, far));
     while connected(&a, near) || connected(&b, far) {
-        assert!(cut.elapsed() < Duration::from_secs(8), "still connected");
+        assert!(cut.elapsed() < Duration::from_secs(18), "still connected");
         a.update();
         b.update();
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(cut.elapsed() > Duration::from_secs(5));
+    assert!(cut.elapsed() > Duration::from_secs(10));
 }

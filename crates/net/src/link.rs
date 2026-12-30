@@ -24,18 +24,28 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::sync::{Notify, oneshot};
 
-/// A connection with nothing arriving for this long is dead.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(6);
+/// A connection with nothing arriving for this long is dead. On bad Wi-Fi, a
+/// relayed one can stand still for several seconds and then go on, which is
+/// quicker than dialling again. After sleep, `after_a_gap` does not wait.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Frames further apart than this mean that the device was asleep.
+const ASLEEP: Duration = Duration::from_secs(5);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 /// Pause between asking a peer what it is doing and asking again.
 const PROBE_EVERY: Duration = Duration::from_secs(3);
 /// Give up on joining after this long. Reconnecting never gives up by itself.
-const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// iroh ends an attempt by itself; this covers one that hangs.
-const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
-/// An attempt older than this starts over when the host turns out to be awake:
-/// it has been waiting longer and longer between tries.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
+/// Believe a peer's last answer for this long when new questions get lost, so
+/// that the Join button does not come and go.
+const REMEMBER_STATUS: Duration = Duration::from_secs(25);
+/// An attempt older than this starts over when the host wakes up: it has been
+/// waiting longer and longer between tries.
 const STALE_DIAL: Duration = Duration::from_secs(3);
+/// A host that asks something after this long without a word has woken up. One
+/// that asks all the time is awake, and a slow attempt must get its chance.
+const WOKE_UP: Duration = Duration::from_secs(15);
 const REDIAL_AFTER: Duration = Duration::from_millis(500);
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
 
@@ -138,6 +148,9 @@ struct PeerWatch {
     id: EndpointId,
     name: String,
     status: Option<Status>,
+    answered: Instant,
+    /// When this peer last asked us something.
+    knocked: Option<Instant>,
     next: Instant,
     knock: Arc<Notify>,
     asking: Option<oneshot::Receiver<Option<Status>>>,
@@ -149,6 +162,8 @@ pub struct LinkInfo {
     pub name: String,
     pub ping_ms: f32,
     pub loss_percent: f32,
+    /// How long ago anything last arrived.
+    pub silent_secs: u64,
     /// Sent by the game each second, on average, before iroh's own overhead.
     pub sent_kb: f32,
     pub sent_packets: f32,
@@ -168,8 +183,8 @@ pub struct Net {
     /// When `Joining` or `Reconnecting` started.
     since: Instant,
     next_dial: Instant,
-    /// The host of the game being dialled has just asked something.
-    host_awake: bool,
+    /// The host of the game being dialled has just woken up.
+    host_woke: bool,
     reopen_at: Instant,
 }
 
@@ -186,6 +201,8 @@ impl Net {
                     id: p.id,
                     name: p.name.clone(),
                     status: None,
+                    answered: now,
+                    knocked: None,
                     next: now,
                     knock: Arc::default(),
                     asking: None,
@@ -198,7 +215,7 @@ impl Net {
             })),
             since: now,
             next_dial: now,
-            host_awake: false,
+            host_woke: false,
             reopen_at: now,
             options,
         }
@@ -293,6 +310,7 @@ impl Plugin for LinkPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(IrohPlugin)
             .insert_resource(Net::new(self.0.clone()))
+            .init_resource::<Heard>()
             .add_message::<NetCommand>()
             .add_observer(on_request)
             .add_observer(on_disconnected)
@@ -479,7 +497,7 @@ fn dial(
     dials: Query<(Entity, &Dial, Has<Session>)>,
 ) {
     let now = Instant::now();
-    let patience = if std::mem::take(&mut net.host_awake) {
+    let patience = if std::mem::take(&mut net.host_woke) {
         STALE_DIAL
     } else {
         DIAL_TIMEOUT
@@ -573,7 +591,7 @@ fn after_a_gap(
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
     let now = Duration::new(t.tv_sec as u64, t.tv_nsec as u32);
     let gap = now.saturating_sub(last.replace(now).unwrap_or(now));
-    if gap < IDLE_TIMEOUT {
+    if gap < ASLEEP {
         return;
     }
     info!("net: back after {} s asleep", gap.as_secs());
@@ -591,13 +609,18 @@ fn after_a_gap(
     }
 }
 
+/// Packets received by each session, and when that last changed.
+#[derive(Resource, Default)]
+struct Heard(HashMap<Entity, (usize, Instant)>);
+
 /// Both ends send all the time, so silence means the connection is dead. iroh
 /// can keep one open past its idle timeout while it looks for another path.
 fn drop_silent(
     mut commands: Commands,
     sessions: Query<(Entity, &Session)>,
-    mut heard: Local<HashMap<Entity, (usize, Instant)>>,
+    mut heard: ResMut<Heard>,
 ) {
+    let heard = &mut heard.0;
     let now = Instant::now();
     heard.retain(|e, _| sessions.contains(*e));
     for (entity, session) in &sessions {
@@ -632,10 +655,13 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
         (std::mem::take(&mut sign.knocks), sign.guests.clone())
     };
     let host = net.phase.host().map(|p| net.peers[p].id);
-    if host.is_some_and(|id| knocks.contains(&id)) {
-        net.host_awake = true;
-    }
     for peer in &mut net.peers {
+        if knocks.contains(&peer.id) {
+            let before = peer.knocked.replace(now);
+            if host == Some(peer.id) && before.is_none_or(|t| now > t + WOKE_UP) {
+                net.host_woke = true;
+            }
+        }
         // Whoever asks is awake and in reach.
         if peer.status.is_none() && knocks.contains(&peer.id) {
             peer.next = now;
@@ -646,8 +672,15 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
         if let Some(answer) = &mut peer.asking {
             match answer.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => continue,
-                Ok(status) => peer.status = status,
-                Err(oneshot::error::TryRecvError::Closed) => peer.status = None,
+                Ok(Some(status)) => {
+                    peer.status = Some(status);
+                    peer.answered = now;
+                }
+                Ok(None) | Err(oneshot::error::TryRecvError::Closed) => {
+                    if now > peer.answered + REMEMBER_STATUS {
+                        peer.status = None;
+                    }
+                }
             }
             peer.asking = None;
             peer.next = now + PROBE_EVERY;
@@ -666,7 +699,9 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
 
 fn measure(
     mut net: ResMut<Net>,
+    heard: Res<Heard>,
     sessions: Query<(
+        Entity,
         Option<&Guest>,
         Option<&PacketRtt>,
         Option<&SelectedPath>,
@@ -676,7 +711,7 @@ fn measure(
 ) {
     let links = sessions
         .iter()
-        .filter_map(|(guest, rtt, path, stats, session)| {
+        .filter_map(|(entity, guest, rtt, path, stats, session)| {
             let sample = stats.last()?;
             let name = match guest {
                 Some(guest) => &guest.name,
@@ -686,6 +721,7 @@ fn measure(
                 name: name.into(),
                 ping_ms: rtt.map_or(sample.msg_rtt, |r| r.0).as_secs_f32() * 1000.0,
                 loss_percent: sample.loss as f32 * 100.0,
+                silent_secs: heard.0.get(&entity).map_or(0, |h| h.1.elapsed().as_secs()),
                 sent_kb: session.stats.bytes_sent.0 as f32
                     / session.connected_at().elapsed().as_secs_f32().max(1.0)
                     / 1000.0,

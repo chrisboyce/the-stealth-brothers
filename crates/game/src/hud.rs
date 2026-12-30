@@ -99,6 +99,9 @@ fn describe_net(net: &Net, world_secs: f32) -> String {
             link.loss_percent,
             route(link.relayed),
         );
+        if link.silent_secs >= 2 {
+            s += &format!("nothing from {} for {} s\n", link.name, link.silent_secs);
+        }
     }
     if net.relay_only() {
         s += "relay only (test)\n";
