@@ -272,12 +272,12 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 ### M1: Updates
 Built on 2026-12-29. On `fun-time`, with the Deck binaries and a local server: build 1 updated to 2 and restarted in the same process, a crashing build 3 rolled back to 2 and was not offered again, killing the game mid-download left build 1 working, and it started with no server. Automated tests cover altered, truncated and stalled downloads. The boxes below still need the real Decks.
 
-- [ ] Update from build 1 to 2 without leaving Gaming Mode
-- [ ] A build that crashes on start rolls back by itself
+- [x] Update from build 1 to 2 without leaving Gaming Mode (Chris, 2026-12-29)
+- [x] A build that crashes on start rolls back by itself (Chris, 2026-12-29, with a trial build that exits at once: two failed starts, then back on build 2)
 - [ ] Altered archive, altered manifest and older build are all rejected (automated tests pass; Deck run still to do)
 - [ ] Airplane mode still launches the game (passed on the friend's Deck, 2026-12-29)
 - [ ] Losing Wi-Fi or power mid-download leaves the game playable
-- [ ] The Deck updates from a real GitHub release
+- [x] The Deck updates from a real GitHub release (Chris, 2026-12-29)
 - [x] **[2 Decks]** The friend's Deck does the same (Chris, 2026-12-29: build 1 to 2 from the GitHub release, without leaving Gaming Mode; controls and Steam button work after the restart)
 
 ### M2: Networking
