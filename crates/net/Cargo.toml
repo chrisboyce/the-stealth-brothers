@@ -1,0 +1,13 @@
+[package]
+name = "tsb-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aeronet_iroh.workspace = true
+aeronet_replicon.workspace = true
+bevy.workspace = true
+bevy_replicon.workspace = true
+iroh.workspace = true

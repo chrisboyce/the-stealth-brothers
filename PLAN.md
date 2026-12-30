@@ -41,7 +41,7 @@ Handoff for the Claude Code session. Work through the milestones in order. Do no
 | Hosting | GitHub Releases on the public repo |
 | Server | None for now |
 
-These crate versions were checked together on 2026-12-26: Cargo resolves them to a single Bevy (0.20.1) and a single iroh (1.7.0). They have **not** been compiled together yet; that is part of M0. Bevy 0.20.1 needs Rust 1.97.1 or newer.
+These crate versions were checked together on 2026-12-26: Cargo resolves them to a single Bevy (0.20.1) and a single iroh (1.7.0). They were compiled together on 2026-12-29, on `fun-time` and in the sniper container. Physics steps and all the networking plugins start; nothing has connected over a network yet (M2). Bevy 0.20.1 needs Rust 1.97.1 or newer.
 
 If the container turns out to be painful, `cargo-zigbuild` targeting glibc 2.31 is the fallback. Either way, the binary checks in section 6 decide.
 
@@ -255,6 +255,7 @@ Build a first-person test scene with a gamepad-controlled camera and the build n
 - [x] Friend's Deck (LCD, SteamOS 3.9.10): shows under Non-Steam, controls and audio work, 60 fps (Chris, 2026-12-29; state.json counter reset to 0)
 - [ ] Friend's Deck: Steam button and overlay work, then back to the game
 - [ ] Chris's Deck: still launches and plays after its update to SteamOS 3.9.10
+- [x] The crates in section 3 compile together with Bevy, and their smoke tests pass in the sniper container (glibc 2.30; 2026-12-29)
 
 ### M1: Updates
 - [ ] Update from build 1 to 2 without leaving Gaming Mode
