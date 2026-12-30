@@ -109,6 +109,7 @@ This keeps controls instant without prediction and rollback. It works because th
 - Whoever asks is awake, so being asked makes a game ask back at once. That must happen only once per round: two games setting each other off flooded the relay and made it throttle them.
 - A connection with nothing arriving for 15 seconds is dead. On a bad line a relayed one can stand still for several seconds and go on; 6 seconds dropped it far too often. The guest then dials again until it works or the player stops waiting. After sleep (seen as a gap in CLOCK_BOOTTIME) both sides drop old connections at once.
 - Questions and answers get lost too. The last answer counts for 25 seconds, so that the Join button does not come and go.
+- Finding a peer through iroh's lookup service and relays needs the internet, even for two Decks in one room: on 2026-12-30 a bad line hid the Join button for 8 minutes. So the game also asks the local network (mDNS, `nearby.rs`). That announces the device's ID and local address on that network only; the door still decides who gets in.
 - The guest follows the host's game clock by running slightly faster or slower. Setting it from every (late) message made everything that moves by it jump.
 
 ### Identity: pre-loaded, never typed
@@ -301,11 +302,11 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 - [ ] The Join button appears within 10 seconds of the other player starting
 - [ ] A device that is not in `peers.toml` is refused
 - [x] Works on the same Wi-Fi (Chris, 2026-12-30: direct, ping 18 ms median)
-- [ ] Works with the Deck on a phone hotspot and the other player on home internet
+- [ ] Works with the Deck on a phone hotspot and the other player on home internet. Chris, 2026-12-30: joined with no trouble and movement looked OK, but it was relayed (ping about 250 ms median, spikes of several seconds) and the connection went silent after about a minute, possibly from changing networks. Repeat for longer.
 - [ ] **[2 Decks]** Works between the two real homes
 - [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. With 15-second timeouts, two headless players on the Decks (not a pass, nobody played) lost the connection 3 times in 15 minutes: 5 steady minutes at 200 ms, later minutes with up to 4 s median ping. The same pair on direct Wi-Fi held 6 ms with no loss for 3 minutes. Repeat on a better internet connection.
 - [x] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds (Chris, 2026-12-30: 2 and 5 seconds by the logs)
-- [ ] Join a solo game in progress, leave, and rejoin
+- [x] Join a solo game in progress, leave, and rejoin (Chris, 2026-12-30)
 - [ ] Mismatched versions show "Update needed"
 
 ### M3: Vehicle feel

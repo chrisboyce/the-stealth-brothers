@@ -11,6 +11,7 @@ pub mod door;
 pub mod identity;
 pub mod link;
 pub mod motion;
+mod nearby;
 pub mod players;
 mod sigterm;
 #[cfg(test)]

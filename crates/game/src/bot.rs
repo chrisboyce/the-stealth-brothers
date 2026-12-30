@@ -2,7 +2,7 @@
 //! with one Deck. It walks in circles and logs what it sees. Its keys come
 //! from the folder in `TSB_HOME`.
 //!
-//! Options: `--relay-only`, and `--protocol N` to pretend to be another version.
+//! Options: `--relay-only`, `--same-network` to do without the internet, and `--protocol N` to pretend to be another version.
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::LogPlugin;
@@ -23,13 +23,21 @@ pub fn run(args: &[String]) -> Result<AppExit, String> {
     let job = match args.first().map(String::as_str) {
         Some("host") => Job::Host,
         Some("join") => Job::Join,
-        _ => return Err("usage: tsb --bot host|join [--relay-only] [--protocol N]".into()),
+        _ => {
+            return Err(
+                "usage: tsb --bot host|join [--relay-only|--same-network] [--protocol N]".into(),
+            );
+        }
     };
     let home = tsb_launcher::Install::from_env().ok_or("set TSB_HOME to a folder with keys")?;
     let identity = tsb_net::Identity::load(&home.home)?.ok_or("no keys in TSB_HOME")?;
     let mut options = Options::new(Some(identity));
-    options.reach = Reach::Internet {
-        relay_only: args.iter().any(|a| a == "--relay-only"),
+    options.reach = if args.iter().any(|a| a == "--same-network") {
+        Reach::SameNetwork
+    } else {
+        Reach::Internet {
+            relay_only: args.iter().any(|a| a == "--relay-only"),
+        }
     };
     if let Some(i) = args.iter().position(|a| a == "--protocol") {
         let value = args.get(i + 1).ok_or("--protocol needs a number")?;

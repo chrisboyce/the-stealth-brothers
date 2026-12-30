@@ -3,6 +3,7 @@
 
 use crate::door::{self, Door, Sign, Status};
 use crate::identity::Identity;
+use crate::nearby::Nearby;
 use crate::{MAX_PLAYERS, PROTOCOL_VERSION};
 use aeronet_io::connection::{Disconnect, DisconnectReason, Disconnected};
 use aeronet_io::packet::PacketRtt;
@@ -80,6 +81,8 @@ impl Options {
 pub enum Reach {
     /// Through iroh's public lookup and relays, directly where possible.
     Internet { relay_only: bool },
+    /// The local network only, to try that part out by itself.
+    SameNetwork,
     /// This machine only, for tests. No relays, no lookup service.
     Loopback(MemoryLookup),
 }
@@ -326,6 +329,7 @@ impl Plugin for LinkPlugin {
                     dial,
                     update_sign,
                     watch_peers,
+                    log_peers,
                     measure,
                     log_links,
                 )
@@ -391,7 +395,12 @@ fn commands(
     }
 }
 
-fn keep_endpoint_open(mut commands: Commands, net: Res<Net>, endpoints: Query<(), With<Endpoint>>) {
+fn keep_endpoint_open(
+    mut commands: Commands,
+    net: Res<Net>,
+    runtime: Res<IrohRuntime>,
+    endpoints: Query<(), With<Endpoint>>,
+) {
     let Some(identity) = &net.options.identity else {
         return;
     };
@@ -404,6 +413,9 @@ fn keep_endpoint_open(mut commands: Commands, net: Res<Net>, endpoints: Query<()
         Reach::Internet { relay_only: true } => {
             iroh::Endpoint::builder(presets::N0).clear_ip_transports()
         }
+        Reach::SameNetwork => {
+            iroh::Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled)
+        }
         Reach::Loopback(lookup) => iroh::Endpoint::builder(presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
             .clear_ip_transports()
@@ -411,6 +423,11 @@ fn keep_endpoint_open(mut commands: Commands, net: Res<Net>, endpoints: Query<()
             .expect("the loopback address is valid")
             .address_lookup(lookup.clone()),
     };
+    let nearby = Nearby::default();
+    if let Reach::Internet { relay_only: false } | Reach::SameNetwork = net.options.reach {
+        builder = builder.address_lookup(nearby.clone());
+        runtime.spawn_on_self(nearby.run(identity.key.public()));
+    }
     builder = builder
         .secret_key(identity.key.clone())
         .alpns(vec![
@@ -430,7 +447,7 @@ fn keep_endpoint_open(mut commands: Commands, net: Res<Net>, endpoints: Query<()
             sign: net.sign.clone(),
         });
     commands
-        .spawn((Endpoint, AeronetRepliconServer))
+        .spawn((Endpoint, nearby, AeronetRepliconServer))
         .queue(IrohEndpoint::open(builder));
 }
 
@@ -586,7 +603,7 @@ fn after_a_gap(
     mut net: ResMut<Net>,
     mut hangup: Hangup,
     runtime: Res<IrohRuntime>,
-    endpoints: Query<&IrohEndpoint>,
+    endpoints: Query<(&IrohEndpoint, &Nearby)>,
 ) {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
     let now = Duration::new(t.tv_sec as u64, t.tv_nsec as u32);
@@ -595,7 +612,8 @@ fn after_a_gap(
         return;
     }
     info!("net: back after {} s asleep", gap.as_secs());
-    for endpoint in &endpoints {
+    for (endpoint, nearby) in &endpoints {
+        nearby.restart();
         let raw = endpoint.raw().clone();
         runtime.spawn_on_self(async move { raw.network_change().await });
     }
@@ -694,6 +712,19 @@ fn watch_peers(mut net: ResMut<Net>, runtime: Res<IrohRuntime>, endpoints: Query
             let _ = tx.send(door::probe(raw, id, knock).await);
         });
         peer.asking = Some(rx);
+    }
+}
+
+/// So that the log can explain a missing Join button.
+fn log_peers(net: Res<Net>, mut before: Local<Vec<PeerStatus>>) {
+    let now: Vec<_> = net.peers().map(|p| p.2).collect();
+    if *before != now {
+        for (i, name, status) in net.peers() {
+            if before.get(i) != Some(&status) {
+                info!("net: {name} is {status:?}");
+            }
+        }
+        *before = now;
     }
 }
 

@@ -18,6 +18,8 @@ aeronet_transport = "0.22"
 avian3d = "0.8"
 bevy_replicon = "0.45"
 iroh = "1.7"
+iroh-mdns-address-lookup = "0.6"
+n0-future = "0.3"
 rustix = { version = "1", features = ["time"] }
 tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }
 toml = "1"

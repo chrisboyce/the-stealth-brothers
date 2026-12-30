@@ -34,7 +34,8 @@ pub const CHANGE: &str = match option_env!("TSB_CHANGE") {
 /// Keeps IDs and addresses, which iroh logs freely, out of the log.
 const LOG_FILTER: &str = "info,wgpu=error,naga=warn,iroh=error,noq=error,noq_proto=error,\
     noq_udp=error,aeronet_iroh=error,portmapper=error,netwatch=error,hickory_resolver=error,\
-    hickory_proto=error,iroh_relay=error,iroh_dns=error";
+    hickory_proto=error,iroh_relay=error,iroh_dns=error,\
+    iroh_mdns_address_lookup=off,swarm_discovery=off";
 
 fn main() -> AppExit {
     // Lets the release script check what it built. No window, no log.
