@@ -340,7 +340,7 @@ Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's c
 ### M4: The first base is fun
 The fuel depot, built from plain blocks. The order of M4, M5 and M6 was agreed by Chris on 2026-12-30.
 
-- [ ] The depot is fun alone (Chris, on the Deck)
+- [x] The depot is fun alone (Chris, on the Deck, 2026-12-30: "pretty fun so far"; went in through the hole in the fence and cut the alarm in time. Both Decks were connected, same Wi-Fi, 4 minutes at 5 to 7 ms with no drops)
 - [ ] **[2 Decks]** The depot is fun together: one on the ridge with the rifle, one sneaking in, and also when it goes wrong
 - [ ] Holds 60 fps during a fight, on both Decks
 
