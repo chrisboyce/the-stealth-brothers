@@ -1,5 +1,5 @@
-//! Gameplay rules; runs headless (PLAN.md section 8). So far: the test course
-//! and the cars of M3.
+//! Gameplay rules; runs headless (PLAN.md section 8): the driving course and
+//! the cars of M3, and the first base of M4.
 
 // Bevy systems and queries are long by nature.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -7,7 +7,11 @@
 pub mod autopilot;
 pub mod car;
 pub mod course;
+pub mod depot;
+pub mod fight;
 pub mod fleet;
+pub mod guards;
+mod nav;
 pub mod range;
 
 pub use car::{Assist, Wheels};
@@ -27,6 +31,8 @@ pub enum Layer {
     #[default]
     Ground,
     Car,
+    /// Fences: in the way of people and cars, but not of bullets and looks.
+    Fence,
 }
 
 /// Add it after `NetPlugin`, on every device: it registers what goes over the
@@ -39,7 +45,13 @@ impl Plugin for SimPlugin {
             .insert_resource(Gravity(Vec3::NEG_Y * GRAVITY))
             .insert_resource(Time::<Fixed>::from_hz(STEPS))
             .add_systems(Startup, course::spawn_colliders)
-            .add_plugins((fleet::plugin, range::plugin));
+            .add_plugins((
+                fleet::plugin,
+                range::plugin,
+                depot::plugin,
+                fight::plugin,
+                guards::plugin,
+            ));
     }
 }
 
@@ -52,5 +64,7 @@ pub fn add_headless_basics(app: &mut App) {
     ));
 }
 
+#[cfg(test)]
+mod depot_tests;
 #[cfg(test)]
 mod tests;

@@ -5,6 +5,7 @@
 
 mod bot;
 mod cars;
+mod depot;
 mod hud;
 mod menu;
 mod model;
@@ -53,7 +54,8 @@ fn main() -> AppExit {
         });
     }
     if args.first().is_some_and(|a| a == "--pictures") {
-        return pictures::run(args.get(1).map_or("pictures", |a| a));
+        let folder = args.get(1).map_or("pictures", |a| a);
+        return pictures::run(folder, args.get(2).map_or("", |a| a));
     }
     // Problems with the keys must not keep anyone from playing alone.
     let (identity, key_problem) = match tsb_launcher::Install::from_env() {
@@ -94,6 +96,7 @@ fn main() -> AppExit {
             scene::plugin,
             player::plugin,
             cars::plugin,
+            depot::plugin,
             menu::plugin,
             hud::plugin,
             sound::plugin,

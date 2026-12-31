@@ -1,17 +1,20 @@
-//! On the screen while playing: what the buttons do, the speed and a crosshair;
-//! and in the corner the build, frame rate and connection. Never shows IDs or
+//! On the screen while playing: what the buttons do, the speed, a crosshair or
+//! a scope, how the player and the base are; and in the corner the build, frame rate and connection. Never shows IDs or
 //! addresses.
 
 use crate::menu::Menu;
-use crate::player::{Options, Prompt};
+use crate::player::{FirstPerson, Offer, Options, Prompt};
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
-use tsb_net::{Net, Phase, WorldTime, route};
-use tsb_sim::{MySeat, Seat, Wheels};
+use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, WorldTime, route};
+use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_sim::fight::{Arms, Gun, Life};
+use tsb_sim::guards::{Guard, GuardShot, Mood, POSTED};
+use tsb_sim::{Fired, MySeat, Seat, Wheels};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn)
-        .add_systems(Update, (update, guide));
+        .add_systems(Update, (update, guide, base, wounds, scope));
 }
 
 #[derive(Component)]
@@ -54,6 +57,98 @@ fn spawn(mut commands: Commands) {
         children![(Guide, line(24.0), TextLayout::justify(Justify::Center))],
     ));
     commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(14.0),
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![(Base, line(24.0), TextLayout::justify(Justify::Center))],
+    ));
+    commands.spawn((
+        Health,
+        line(34.0),
+        Node {
+            position_type: PositionType::Absolute,
+            // Above the help.
+            bottom: Val::Px(126.0),
+            left: Val::Px(28.0),
+            ..default()
+        },
+    ));
+    let whole = || Node {
+        position_type: PositionType::Absolute,
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        ..default()
+    };
+    commands.spawn((
+        Pain(0.0),
+        GlobalZIndex(-1),
+        BackgroundColor(Color::NONE),
+        whole(),
+    ));
+    // The scope: dark at both sides, a ring, and two thin lines.
+    let dark = || {
+        (
+            Node {
+                flex_grow: 1.0,
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.01, 0.01, 0.01)),
+        )
+    };
+    let hair = |width, height| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                width,
+                height,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.85)),
+        )
+    };
+    commands.spawn((
+        Scope,
+        GlobalZIndex(-2),
+        Visibility::Hidden,
+        whole(),
+        children![
+            dark(),
+            (
+                Node {
+                    // As wide as the Deck's screen is high.
+                    width: Val::Vh(100.0),
+                    height: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                children![
+                    (
+                        // A thick ring that leaves a round hole.
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Vh(150.0),
+                            height: Val::Vh(150.0),
+                            border: UiRect::all(Val::Vh(27.0)),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BorderColor::all(Color::srgb(0.01, 0.01, 0.01)),
+                    ),
+                    hair(Val::Percent(96.0), Val::Px(1.5)),
+                    hair(Val::Px(1.5), Val::Percent(96.0)),
+                ],
+            ),
+            dark(),
+        ],
+    ));
+    commands.spawn((
         Speed,
         line(40.0),
         Node {
@@ -94,6 +189,159 @@ struct Speed;
 #[derive(Component)]
 struct Crosshair;
 
+/// How the base is.
+#[derive(Component)]
+struct Base;
+
+#[derive(Component)]
+struct Health;
+
+/// Red over everything, from 0 to 1, after a wound.
+#[derive(Component)]
+struct Pain(f32);
+
+#[derive(Component)]
+struct Scope;
+
+/// The line at the top: whether anybody knows, and what there is to do.
+fn base(
+    net: Res<Net>,
+    menu: Res<Menu>,
+    view: Res<MyView>,
+    depot: Query<&Depot>,
+    guards: Query<&Guard>,
+    lives: Query<(&Player, &Life, Has<LocalPlayer>)>,
+    mut texts: Query<(&mut Text, &mut TextColor), With<Base>>,
+) {
+    let mut lines = Vec::new();
+    let mut colour = Color::WHITE;
+    if let Ok(depot) = depot.single()
+        && net.phase().in_game()
+        && !menu.is_open()
+        && depot::is_here(view.0.position)
+    {
+        let up = guards.iter().filter(|g| g.mood != Mood::Dead).count();
+        let looking = guards.iter().any(|g| g.mood == Mood::Curious);
+        let seen = guards.iter().any(|g| g.mood == Mood::Fighting);
+        let running = guards.iter().any(|g| g.mood == Mood::Alarm);
+        let coming = guards.iter().any(|g| g.mood == Mood::Riding);
+        let state = match () {
+            _ if depot.cleared => "Base cleared!",
+            _ if coming => "The alarm is ringing: a truck is coming up the road",
+            _ if running => "A guard is running for the alarm box!",
+            _ if depot.loud => "They know you are here",
+            _ if seen => "Somebody has seen you, and will shout!",
+            _ if looking => "Somebody is looking around",
+            _ => "Nobody knows you are here",
+        };
+        colour = match () {
+            _ if depot.cleared => Color::srgb(0.6, 1.0, 0.6),
+            _ if coming || running || depot.loud => Color::srgb(1.0, 0.5, 0.4),
+            _ if looking || seen => Color::srgb(1.0, 0.85, 0.35),
+            _ => Color::WHITE,
+        };
+        lines.push(state.to_owned());
+        if up == usize::from(POSTED) && !depot.loud && !seen {
+            lines.push("The fuel depot is over the ridge. Clear out the guards.".into());
+        }
+        let mut facts = Vec::new();
+        if !depot.cleared {
+            facts.push(format!("Guards {up}"));
+        }
+        let opened = depot.opened.iter().filter(|o| **o).count();
+        facts.push(format!("Stashes {opened}/2"));
+        if depot.alarm == Alarm::Cut {
+            facts.push("Alarm cut".into());
+        }
+        lines.push(facts.join("     "));
+        for (player, life, me) in &lives {
+            if life.down && !me {
+                lines.push(format!(
+                    "{} is down: {} s to help",
+                    player.name, life.points
+                ));
+            }
+        }
+    }
+    let text = lines.join("\n");
+    for (mut old, mut old_colour) in &mut texts {
+        old.set_if_neq(Text(text.clone()));
+        old_colour.set_if_neq(TextColor(colour));
+    }
+}
+
+fn wounds(
+    time: Res<Time>,
+    net: Res<Net>,
+    menu: Res<Menu>,
+    seat: Res<MySeat>,
+    arms: Res<Arms>,
+    lives: Query<(&Player, &Life, Has<LocalPlayer>)>,
+    mut shots: MessageReader<GuardShot>,
+    mut texts: Query<&mut Text, With<Health>>,
+    mut pain: Query<(&mut Pain, &mut BackgroundColor)>,
+) {
+    let me = lives.iter().find(|l| l.2);
+    let hit = shots
+        .read()
+        .any(|s| s.hit.is_some() && s.hit == me.map(|m| m.0.id));
+    let life = me.map(|m| *m.1).unwrap_or_default();
+    let playing = net.phase().in_game() && !menu.is_open();
+    let text = if !playing || life.down {
+        String::new()
+    } else {
+        let mut s = format!("Health {}", life.points);
+        if seat.0.is_none() {
+            let name = match arms.held {
+                Gun::Rifle => "Rifle",
+                _ => "Automatic",
+            };
+            s += &if arms.reloading > 0.0 {
+                format!("\n{name}  reloading")
+            } else {
+                format!("\n{name}  {} / {}", arms.left(), arms.held.rounds())
+            };
+        }
+        s
+    };
+    for mut old in &mut texts {
+        old.set_if_neq(Text(text.clone()));
+    }
+    for (mut pain, mut colour) in &mut pain {
+        if hit {
+            pain.0 = (pain.0 + 0.4).min(1.0);
+        }
+        pain.0 *= (-3.0 * time.delta_secs()).exp();
+        let weak = (0.5 - f32::from(life.points) / 100.0).max(0.0) * 0.45;
+        let red = match () {
+            _ if !playing => 0.0,
+            _ if life.down => 0.4,
+            _ => pain.0 * 0.35 + weak,
+        };
+        colour.set_if_neq(BackgroundColor(Color::srgba(0.6, 0.02, 0.0, red)));
+    }
+}
+
+fn scope(
+    menu: Res<Menu>,
+    seat: Res<MySeat>,
+    arms: Res<Arms>,
+    eyes: Query<&FirstPerson>,
+    mut scope: Query<&mut Visibility, With<Scope>>,
+) {
+    let on = seat.0.is_none()
+        && arms.held == Gun::Rifle
+        && !menu.is_open()
+        && eyes.single().is_ok_and(|e| e.zoom() > 0.7);
+    for mut visible in &mut scope {
+        visible.set_if_neq(if on {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 /// What the buttons do where the player is now.
 fn guide(
     net: Res<Net>,
@@ -103,11 +351,16 @@ fn guide(
     options: Res<Options>,
     time: Res<Time<Real>>,
     cars: Query<&Wheels>,
+    lives: Query<(&Life, Has<LocalPlayer>)>,
+    arms: Res<Arms>,
+    eyes: Query<&FirstPerson>,
+    mut fired: MessageReader<Fired>,
+    mut struck: Local<f32>,
     mut since: Local<(Option<Seat>, f32)>,
     mut texts: ParamSet<(
         Query<&mut Text, With<Guide>>,
         Query<&mut Text, With<Speed>>,
-        Query<&mut Visibility, With<Crosshair>>,
+        Query<(&mut Visibility, &mut BackgroundColor), With<Crosshair>>,
     )>,
 ) {
     let playing = net.phase().in_game() && !menu.is_open();
@@ -119,13 +372,38 @@ fn guide(
     // The full list is only in the way once it has been read.
     let new_here = since.1 < 12.0;
     let car = seat.0.map(|s| s.1);
-    let help = match (sitting, prompt.0) {
-        _ if !playing => String::new(),
-        (None, Some((_, Seat::Driver))) => "X  Drive".into(),
-        (None, Some((_, Seat::Gunner))) => "X  Take the gun".into(),
-        (None, None) if new_here => {
-            "Left stick  Walk     Right stick  Look     R2  Run\nWalk up to a car to get in".into()
+    let down = lives.iter().find(|l| l.1 && l.0.down).map(|l| l.0);
+    let friends = lives.iter().filter(|l| !l.1).count();
+    let hold = |what: &str| {
+        let done = (prompt.held * 10.0) as usize;
+        if done == 0 {
+            format!("Hold X  {what}")
+        } else {
+            format!("{what}  {}{}", "|".repeat(done), ".".repeat(10 - done))
         }
+    };
+    let help = match (sitting, prompt.offer) {
+        _ if !playing => String::new(),
+        _ if let Some(life) = down => {
+            if friends > 0 {
+                format!(
+                    "You are down\nYour friend can help you up, or you are back at the ridge in {} s",
+                    life.points
+                )
+            } else {
+                "You are down\nThe base starts again".into()
+            }
+        }
+        (None, _) if prompt.stab => "R1  Knife".into(),
+        (None, Some(Offer::Seat(_, Seat::Driver))) => "X  Drive".into(),
+        (None, Some(Offer::Seat(_, Seat::Gunner))) => "X  Take the gun".into(),
+        (None, Some(Offer::CutAlarm)) => hold("Cut the alarm"),
+        (None, Some(Offer::Stash(_))) => hold("Open the stash"),
+        (None, Some(Offer::Revive(_))) => hold("Help your friend up"),
+        (None, None) if since.1 < 25.0 => "Left stick  Walk, click to run     Right stick  Look\n\
+             R2  Shoot     L2  Aim     Y  Other gun     X  Reload     R1  Knife\n\
+             B  Crouch     A  Jump     Walk up to a car to get in"
+            .into(),
         (None, None) => String::new(),
         (Some(Seat::Driver), _) => {
             let shares = car.is_some_and(|c| c.gunner.is_some());
@@ -171,9 +449,25 @@ fn guide(
     let has_gun = match (sitting, car) {
         (Some(Seat::Gunner), _) => true,
         (Some(Seat::Driver), Some(car)) => car.gunner.is_none(),
+        // The scope has its own.
+        (None, _) => {
+            let scoped = arms.held == Gun::Rifle && eyes.single().is_ok_and(|e| e.zoom() > 0.7);
+            down.is_none() && !scoped
+        }
         _ => false,
     };
-    for mut visible in &mut texts.p2() {
+    // Red for a moment when a shot counts.
+    *struck -= time.delta_secs();
+    if fired.read().any(|f| f.hit) {
+        *struck = 0.14;
+    }
+    let colour = if *struck > 0.0 {
+        Color::srgb(1.0, 0.15, 0.1)
+    } else {
+        Color::WHITE
+    };
+    for (mut visible, mut old) in &mut texts.p2() {
+        old.set_if_neq(BackgroundColor(colour));
         visible.set_if_neq(if playing && has_gun {
             Visibility::Visible
         } else {

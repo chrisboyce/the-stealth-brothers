@@ -1,12 +1,16 @@
 //! One car on the course, stepped as fast as this machine can.
 
 use crate::car::{Pedals, RIDE_HEIGHT};
+use crate::depot::Depot;
+use crate::fight::{Act, Arms, Gun, Life};
 use crate::fleet::{Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
+use crate::guards::{Guard, Mood};
 use crate::*;
 use bevy::time::TimeUpdateStrategy;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tsb_net::testing::{BadLink, Pair};
-use tsb_net::{MyView, Net, NetCommand, NetPlugin, Options, Phase, View};
+use tsb_net::{MyView, Net, NetCommand, NetPlugin, Options, Phase, Player, View};
 
 struct Game(App);
 
@@ -233,15 +237,40 @@ fn getting_out_leaves_the_car_to_the_host() {
     assert!(velocity.length() < 0.2, "rolls on at {velocity}");
 }
 
+/// Tests in real time fail when the others keep the machine busy, so the two
+/// kinds take turns. `true` for real time.
+pub(crate) struct Turn(bool);
+
+static TURNS: (Mutex<[u32; 2]>, Condvar) = (Mutex::new([0; 2]), Condvar::new());
+
+impl Turn {
+    pub(crate) fn wait(real: bool) -> Self {
+        let running = TURNS.0.lock().unwrap();
+        let other = usize::from(!real);
+        let mut running = TURNS.1.wait_while(running, |r| r[other] > 0).unwrap();
+        running[usize::from(real)] += 1;
+        Self(real)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.0.lock().unwrap()[usize::from(self.0)] -= 1;
+        TURNS.1.notify_all();
+    }
+}
+
 /// Two games on a bad link: the host is player 0, the guest player 1. Runs in
 /// real time, at 60 frames a second.
 struct Two {
     pair: Pair,
     next: Instant,
+    _turn: Turn,
 }
 
 impl Two {
     fn new(seed: u64) -> Self {
+        let _turn = Turn::wait(true);
         let mut pair = Pair::new(seed, |app| {
             app.add_plugins(MinimalPlugins);
             add_headless_basics(app);
@@ -252,11 +281,12 @@ impl Two {
         let mut two = Self {
             pair,
             next: Instant::now(),
+            _turn,
         };
         two.until(|t| {
             [0, 1].into_iter().all(|i| {
                 let in_game = t.app(i).world().resource::<Net>().phase().in_game();
-                in_game && t.cars(i).len() == 2
+                in_game && t.cars(i).len() == 5
             })
         });
         two
@@ -276,7 +306,7 @@ impl Two {
     fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
             self.step();
         }
     }
@@ -718,4 +748,141 @@ fn a_crash_through_a_relay_settles() {
             assert!(fastest[0][c].max(fastest[1][c]) < 40.0, "jumped");
         }
     }
+}
+
+impl Two {
+    fn depot(&mut self, i: usize) -> Depot {
+        let world = self.app(i).world_mut();
+        *world.query::<&Depot>().single(world).unwrap()
+    }
+
+    fn guards(&mut self, i: usize) -> Vec<(Guard, Vec3)> {
+        let world = self.app(i).world_mut();
+        let mut guards = world.query::<(&Guard, &Transform)>();
+        let mut all: Vec<_> = guards
+            .iter(world)
+            .map(|g| (*g.0, g.1.translation))
+            .collect();
+        all.sort_by_key(|g| g.0.id);
+        all
+    }
+
+    /// Player `who`, as device `i` knows them.
+    fn life(&mut self, i: usize, who: u8) -> Life {
+        let world = self.app(i).world_mut();
+        let mut lives = world.query::<(&Player, &Life)>();
+        *lives.iter(world).find(|l| l.0.id == who).unwrap().1
+    }
+
+    fn stand(&mut self, i: usize, at: Vec2, eye: f32, look_at: Vec3) {
+        let position = depot::on_ground(at) + Vec3::Y * eye;
+        let look = Transform::from_translation(position).looking_at(look_at, Vec3::Y);
+        let (yaw, pitch, _) = look.rotation.to_euler(EulerRot::YXZ);
+        self.app(i).world_mut().resource_mut::<MyView>().0 = View {
+            position,
+            yaw,
+            pitch,
+        };
+    }
+}
+
+#[test]
+fn both_see_the_same_fight() {
+    let mut two = Two::new(11);
+    let safe = depot::OVERWATCH;
+    for i in 0..2 {
+        two.stand(i, safe, 1.1, depot::place(depot::TOWER, 5.0));
+    }
+    two.until(|t| (0..2).all(|i| t.guards(i).len() == usize::from(guards::POSTED)));
+
+    // The guest shoots the man in the tower.
+    let at = two.guards(1)[usize::from(guards::TOWER)].1;
+    two.stand(1, safe, 1.1, at + Vec3::Y * 1.62);
+    two.app(1).world_mut().resource_mut::<Arms>().held = Gun::Rifle;
+    two.app(1).world_mut().resource_mut::<range::Trigger>().0 = true;
+    two.until(|t| (0..2).all(|i| t.guards(i)[usize::from(guards::TOWER)].0.mood == Mood::Dead));
+    two.app(1).world_mut().resource_mut::<range::Trigger>().0 = false;
+    assert!(!two.depot(0).loud, "the rifle is quiet");
+
+    // No truck this time.
+    two.app(1).world_mut().write_message(Act::CutAlarm);
+    two.until(|t| (0..2).all(|i| t.depot(i).alarm == depot::Alarm::Cut));
+
+    // Then the guest walks in, is shot down, and the host helps them up.
+    let yard = Vec2::new(75.0, 104.0);
+    two.stand(1, yard, 1.7, depot::place(depot::ALARM, 1.0));
+    two.until(|t| (0..2).all(|i| t.life(i, 1).down));
+    assert!(two.depot(1).loud);
+    assert!(!two.life(0, 0).down);
+    // Out of harm's way first, so that they stay up.
+    for guard in 0..guards::POSTED {
+        two.app(0).world_mut().write_message(Act::HitGuard {
+            guard,
+            harm: 200,
+            quiet: true,
+        });
+    }
+    two.until(|t| t.guards(1).iter().all(|g| g.0.mood == Mood::Dead));
+    two.stand(0, yard + Vec2::X, 1.7, depot::place(yard, 0.5));
+    for _ in 0..30 {
+        two.step();
+    }
+    two.app(0).world_mut().write_message(Act::Revive(1));
+    two.until(|t| (0..2).all(|i| !t.life(i, 1).down && t.life(i, 1).again == 0));
+    assert!(two.depot(1).cleared || two.depot(1).loud);
+
+    // The host starts again, and the guest gets the new base.
+    two.app(0).world_mut().write_message(Act::Restart);
+    two.until(|t| {
+        (0..2).all(|i| {
+            let new = t.depot(i).round == 1 && !t.depot(i).loud;
+            let guards = t.guards(i);
+            new && t.cars(i).len() == 5
+                && guards.len() == usize::from(guards::POSTED)
+                && guards.iter().all(|g| g.0.mood != Mood::Dead)
+        })
+    });
+}
+
+#[test]
+fn the_guest_can_ram_the_gate() {
+    let mut two = Two::new(12);
+    for i in 0..2 {
+        two.stand(i, depot::OVERWATCH, 1.1, depot::place(depot::TOWER, 5.0));
+    }
+    two.take(1, depot::JEEP, Seat::Driver);
+    two.take(0, depot::JEEP, Seat::Gunner);
+    // On the road, with a run at the gate.
+    let turn = Transform::default()
+        .looking_to(Vec3::NEG_Z, Vec3::Y)
+        .rotation;
+    two.put(
+        depot::JEEP,
+        depot::on_ground(Vec2::new(75.0, 60.0)) + Vec3::Y,
+        turn,
+    );
+    let mut slowest = f32::MAX;
+    let jeep = usize::from(depot::JEEP);
+    let start = Instant::now();
+    loop {
+        two.hands(1, gas(1.0));
+        two.step();
+        let (_, at, velocity) = two.cars(1)[jeep];
+        let y = depot::on_plan(at.translation).y;
+        if y > 86.0 {
+            slowest = slowest.min(velocity.length());
+        }
+        if y > 104.0 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 8, "stuck at {y}");
+    }
+    println!("slowest through the gate: {slowest:.1} m/s");
+    assert!(slowest > 6.0, "the gate must not stop the guest");
+    two.until(|t| {
+        (0..2).all(|i| {
+            let y = depot::on_plan(t.cars(i)[jeep].1.translation).y;
+            t.depot(i).gate_down && y > 98.0
+        })
+    });
 }

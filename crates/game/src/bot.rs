@@ -6,6 +6,8 @@
 //! - nothing said: walks in circles;
 //! - `--drive`: waits at the wheel of the green car until someone is at its
 //!   gun, then drives round the track at full speed;
+//! - `--cover`: lies on the ridge at the fuel depot, and shoots every guard that
+//!   knows somebody is there, and those near its friend;
 //! - `--gun`: gets on the gun of a car that someone drives, and shoots targets;
 //! - `--ram`: takes a free car and runs into the car someone else drives.
 //!
@@ -22,7 +24,10 @@ use tsb_net::{
     Shown, View, WorldTime, route,
 };
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
-use tsb_sim::range::{Aim, BOARD, TargetPlaces, Trigger};
+use tsb_sim::depot::{self, Depot};
+use tsb_sim::fight::{Arms, Gun, Life};
+use tsb_sim::guards::{Guard, Mood};
+use tsb_sim::range::{Aim, BOARD, Struck, TargetPlaces, Trigger};
 use tsb_sim::{
     Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay, SimPlugin, Targets, autopilot, fleet,
 };
@@ -40,9 +45,10 @@ enum Habit {
     Race,
     Gun,
     Ram,
+    Cover,
 }
 
-const USAGE: &str = "usage: tsb --bot host|join [--drive|--race|--gun|--ram] [--delay MS] \
+const USAGE: &str = "usage: tsb --bot host|join [--drive|--race|--gun|--ram|--cover] [--delay MS] \
      [--relay-only|--same-network] [--protocol N]";
 
 pub fn run(args: &[String]) -> Result<AppExit, String> {
@@ -65,6 +71,7 @@ pub fn run(args: &[String]) -> Result<AppExit, String> {
         _ if has("--race") => Habit::Race,
         _ if has("--gun") => Habit::Gun,
         _ if has("--ram") => Habit::Ram,
+        _ if has("--cover") => Habit::Cover,
         _ => Habit::Walk,
     };
     let home = tsb_launcher::Install::from_env().ok_or("set TSB_HOME to a folder with keys")?;
@@ -101,7 +108,7 @@ pub fn run(args: &[String]) -> Result<AppExit, String> {
             Update,
             (
                 work,
-                (walk, take_seat, drive, shoot)
+                (walk, take_seat, drive, shoot, cover)
                     .chain()
                     .after(fleet::CarSystems)
                     .before(tsb_sim::range::ShotSystems),
@@ -122,10 +129,10 @@ fn work(job: Res<Job>, net: Res<Net>, mut requests: MessageWriter<NetCommand>) {
     }
 }
 
-fn walk(time: Res<Time<Real>>, seat: Res<MySeat>, mut view: ResMut<MyView>) {
+fn walk(time: Res<Time<Real>>, habit: Res<Habit>, seat: Res<MySeat>, mut view: ResMut<MyView>) {
     const RADIUS: f32 = 2.0;
     const SPEED: f32 = 2.0;
-    if seat.0.is_some() {
+    if seat.0.is_some() || *habit == Habit::Cover {
         return;
     }
     let angle = time.elapsed_secs() * SPEED / RADIUS;
@@ -267,7 +274,69 @@ fn shoot(
     let (yaw, pitch, _) = turned.to_euler(EulerRot::YXZ);
     (view.0.yaw, view.0.pitch) = (yaw, pitch);
     let towards = Dir3::new(turned * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
-    trigger.0 = aim.trace(from, towards, entity).1.is_some();
+    trigger.0 = aim.trace(from, towards, Some(entity)).1.is_some();
+}
+
+/// Lies on the ridge with the rifle.
+fn cover(
+    time: Res<Time>,
+    habit: Res<Habit>,
+    aim: Aim,
+    guards: Query<(&Guard, &Transform)>,
+    others: Query<&Shown>,
+    mut arms: ResMut<Arms>,
+    mut view: ResMut<MyView>,
+    mut trigger: ResMut<Trigger>,
+    mut steady: Local<f32>,
+) {
+    if *habit != Habit::Cover {
+        return;
+    }
+    if arms.held != Gun::Rifle {
+        arms.swap();
+    }
+    let from = depot::on_ground(depot::OVERWATCH) + Vec3::Y * 1.1;
+    view.0.position = from;
+    trigger.0 = false;
+    let friend = |at: Vec3| {
+        others
+            .iter()
+            .map(|s| s.0.position.distance(at))
+            .fold(f32::MAX, f32::min)
+    };
+    let look = |to: Vec3| {
+        Transform::from_translation(from)
+            .looking_at(to, Vec3::Y)
+            .rotation
+    };
+    let goal = guards
+        .iter()
+        .filter(|(g, at)| match g.mood {
+            Mood::Dead | Mood::Riding => false,
+            Mood::Calm => friend(at.translation) < 14.0,
+            _ => true,
+        })
+        .map(|(_, at)| at.translation + Vec3::Y * 1.2)
+        .filter(|to| {
+            let towards = Dir3::new(*to - from).unwrap_or(Dir3::NEG_Z);
+            matches!(aim.trace(from, towards, None).1, Some(Struck::Guard { .. }))
+        })
+        .min_by(|a, b| friend(*a).total_cmp(&friend(*b)));
+    let Some(goal) = goal else {
+        *steady = 0.0;
+        return;
+    };
+    let now = Quat::from_euler(EulerRot::YXZ, view.0.yaw, view.0.pitch, 0.0);
+    let turned = now.rotate_towards(look(goal), 0.6 * time.delta_secs());
+    let (yaw, pitch, _) = turned.to_euler(EulerRot::YXZ);
+    (view.0.yaw, view.0.pitch) = (yaw, pitch);
+    // Takes aim for a moment, as a person would.
+    *steady = if turned.angle_between(look(goal)) < 0.004 {
+        *steady + time.delta_secs()
+    } else {
+        0.0
+    };
+    trigger.0 = *steady > 0.5;
 }
 
 fn report(
@@ -278,6 +347,9 @@ fn report(
     seat: Res<MySeat>,
     cars: Query<(&Car, &Transform, &avian3d::prelude::LinearVelocity)>,
     targets: Query<&Targets>,
+    depot: Query<&Depot>,
+    guards: Query<&Guard>,
+    lives: Query<(&Player, &Life)>,
     mut next: Local<f32>,
     mut before: Local<Option<Vec<PeerStatus>>>,
     mut sat: Local<Option<Seat>>,
@@ -308,6 +380,17 @@ fn report(
             route(link.relayed),
             world.0,
             others.iter().map(|s| s.0.position).collect::<Vec<_>>(),
+        );
+    }
+    if let Ok(depot) = depot.single() {
+        let up = guards.iter().filter(|g| g.mood != Mood::Dead).count();
+        let lives: Vec<_> = lives
+            .iter()
+            .map(|l| (l.0.id, l.1.points, l.1.down))
+            .collect();
+        info!(
+            "bot: {up} of {} guards up; {depot:?}; players {lives:?}",
+            guards.iter().len()
         );
     }
     for (car, at, velocity) in &cars {

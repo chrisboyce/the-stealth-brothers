@@ -32,7 +32,7 @@ pub fn random(x: i32, z: i32, salt: u32) -> f32 {
 }
 
 /// Smooth hills between -1 and 1, about `size` metres across.
-fn noise(x: f32, z: f32, size: f32, salt: u32) -> f32 {
+pub(crate) fn noise(x: f32, z: f32, size: f32, salt: u32) -> f32 {
     let (x, z) = (x / size, z / size);
     let (cx, cz) = (x.floor(), z.floor());
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
@@ -43,7 +43,7 @@ fn noise(x: f32, z: f32, size: f32, salt: u32) -> f32 {
     near.lerp(far, tz)
 }
 
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -154,7 +154,7 @@ pub enum Plant {
 
 impl Plant {
     /// Radius and height of what a car bumps into. Bushes give way.
-    fn solid(self) -> Option<(f32, f32)> {
+    pub(crate) fn solid(self) -> Option<(f32, f32)> {
         match self {
             Plant::Pine => Some((0.25, 4.0)),
             Plant::Rock => Some((0.95, 1.2)),

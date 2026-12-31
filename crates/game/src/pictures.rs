@@ -3,10 +3,11 @@
 //! screen (there, set VK_ICD_FILENAMES to $TSB_SOFTWARE_VULKAN). It also says
 //! how long the frames took, which on a Deck hints at how the game will run.
 
-use crate::player::Options;
-use crate::{cars, menu, perf, player, scene};
+use crate::player::{FirstPerson, GoTo, Options, Place};
+use crate::{cars, depot, hud, menu, perf, player, scene, update};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::camera::RenderTarget;
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -15,11 +16,13 @@ use bevy::winit::WinitPlugin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tsb_net::{NetCommand, NetPlugin};
+use tsb_sim::depot::{on_ground, place};
+use tsb_sim::fight::{Act, Arms, Gun};
 use tsb_sim::range::Trigger;
 use tsb_sim::{Car, DriverInput, MySeat, Seat, SeatRequest, SimPlugin, autopilot, fleet};
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 7] = [
+const SCRIPT: [(u32, &str, Scene); 17] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -27,6 +30,53 @@ const SCRIPT: [(u32, &str, Scene); 7] = [
     (760, "5-behind", Scene::Drive { chase: true }),
     (860, "6-gunner", Scene::Gun),
     (960, "7-gunner", Scene::Gun),
+    // The fuel depot, by places on its plan: where from, and what to look at.
+    (
+        1020,
+        "depot-1-start",
+        Scene::Stand((71.5, 1.0), (76.0, 60.0, 9.0), Hold::Auto),
+    ),
+    (
+        1080,
+        "depot-2-ridge",
+        Scene::Stand((48.0, 15.0), (76.0, 118.0, 0.0), Hold::Auto),
+    ),
+    (
+        1140,
+        "depot-3-scope",
+        Scene::Stand((48.0, 15.0), (69.0, 95.5, 1.4), Hold::Scope),
+    ),
+    (
+        1200,
+        "depot-4-gully",
+        Scene::Stand((28.6, 46.0), (29.5, 74.0, -0.9), Hold::Rifle),
+    ),
+    (
+        1260,
+        "depot-5-hole",
+        Scene::Stand((38.0, 134.5), (60.0, 138.0, 1.0), Hold::Auto),
+    ),
+    (
+        1320,
+        "depot-6-alarm",
+        Scene::Stand((72.0, 144.0), (65.0, 140.0, 1.2), Hold::Auto),
+    ),
+    (
+        1380,
+        "depot-7-gate",
+        Scene::Stand((82.0, 84.0), (80.0, 110.0, 2.0), Hold::Auto),
+    ),
+    (
+        1440,
+        "depot-8-bank",
+        Scene::Stand((140.0, 112.0), (100.0, 119.0, 1.0), Hold::Auto),
+    ),
+    (
+        1500,
+        "depot-9-yard",
+        Scene::Stand((62.0, 114.0), (88.0, 118.0, 2.0), Hold::Auto),
+    ),
+    (1590, "depot-10-boom", Scene::Boom),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,11 +84,22 @@ enum Scene {
     Walk,
     Drive { chase: bool },
     Gun,
+    Stand((f32, f32), (f32, f32, f32), Hold),
+    Boom,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    Auto,
+    Rifle,
+    Scope,
 }
 
 #[derive(Resource)]
 struct Studio {
     folder: PathBuf,
+    /// Leave out the pictures before the first whose name starts with this.
+    from: String,
     image: Handle<Image>,
     frame: u32,
     /// How long each frame took, in milliseconds.
@@ -46,7 +107,7 @@ struct Studio {
     last: Instant,
 }
 
-pub fn run(folder: &str) -> AppExit {
+pub fn run(folder: &str, from: &str) -> AppExit {
     let _ = std::fs::create_dir_all(folder);
     let mut app = App::new();
     app.add_plugins((
@@ -66,6 +127,7 @@ pub fn run(folder: &str) -> AppExit {
     });
     app.insert_resource(Studio {
         folder: folder.into(),
+        from: from.into(),
         image,
         frame: 0,
         took: Vec::new(),
@@ -75,13 +137,17 @@ pub fn run(folder: &str) -> AppExit {
         16_667,
     )))
     .init_resource::<menu::Menu>()
+    .init_resource::<update::Update>()
     .add_plugins((
         NetPlugin(tsb_net::Options::new(None)),
         SimPlugin,
         scene::plugin,
         player::plugin,
         cars::plugin,
+        depot::plugin,
+        hud::plugin,
         perf::plugin,
+        FrameTimeDiagnosticsPlugin::default(),
     ))
     .add_systems(PostStartup, aim_camera)
     .add_systems(Update, act.before(fleet::CarSystems))
@@ -91,9 +157,10 @@ pub fn run(folder: &str) -> AppExit {
 
 fn aim_camera(mut commands: Commands, studio: Res<Studio>, cameras: Query<Entity, With<Camera3d>>) {
     for camera in &cameras {
-        commands
-            .entity(camera)
-            .insert(RenderTarget::Image(studio.image.clone().into()));
+        commands.entity(camera).insert((
+            RenderTarget::Image(studio.image.clone().into()),
+            IsDefaultUiCamera,
+        ));
     }
     commands.write_message(NetCommand::Host);
 }
@@ -104,12 +171,21 @@ fn act(
     seat: Res<MySeat>,
     mut options: ResMut<Options>,
     mut requests: MessageWriter<SeatRequest>,
+    mut trips: MessageWriter<GoTo>,
+    mut acts: MessageWriter<Act>,
+    mut arms: ResMut<Arms>,
+    mut players: Query<&mut FirstPerson>,
     mut exit: MessageWriter<AppExit>,
 ) {
     studio.frame += 1;
     let took = studio.last.elapsed().as_secs_f32() * 1000.0;
     studio.last = Instant::now();
     studio.took.push(took);
+    if studio.frame == 29
+        && let Some(first) = SCRIPT.iter().find(|s| s.1.starts_with(&studio.from))
+    {
+        studio.frame = first.0.saturating_sub(60).max(29);
+    }
     let frame = studio.frame;
     let Some((due, name, scene)) = SCRIPT.iter().find(|s| s.0 >= frame) else {
         // The last picture takes a moment to arrive.
@@ -129,7 +205,41 @@ fn act(
         return;
     };
     let wanted = match scene {
-        Scene::Walk => None,
+        Scene::Walk => {
+            if frame == 30 {
+                trips.write(GoTo(Place::Course));
+            }
+            None
+        }
+        Scene::Stand(from, to, hold) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            let gun = match hold {
+                Hold::Auto => Gun::Auto,
+                _ => Gun::Rifle,
+            };
+            if arms.held != gun {
+                arms.swap();
+            }
+            for mut fp in &mut players {
+                fp.force_zoom = *hold == Hold::Scope;
+                let ground = on_ground(Vec2::from(*from));
+                fp.put(ground, place(Vec2::new(to.0, to.1), to.2));
+            }
+            None
+        }
+        Scene::Boom => {
+            if frame + 40 == *due {
+                acts.write(Act::SmashGate);
+                acts.write(Act::HitTank { tank: 0, harm: 200 });
+            }
+            for mut fp in &mut players {
+                let from = on_ground(Vec2::new(66.0, 82.0));
+                fp.put(from, place(Vec2::new(90.0, 110.0), 4.0));
+            }
+            None
+        }
         Scene::Drive { chase } => {
             options.chase = *chase;
             Some(Seat::Driver)

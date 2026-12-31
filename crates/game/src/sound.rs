@@ -6,7 +6,10 @@ use bevy::audio::{AudioSource, PlaybackMode, Volume};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use tsb_net::Net;
+use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_sim::fight::{Boom, Gun, Slash};
 use tsb_sim::fleet::Effort;
+use tsb_sim::guards::{Guard, Shout};
 use tsb_sim::{Car, MySeat, SeatRequest, Wheels, course};
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -14,8 +17,10 @@ const SAMPLE_RATE: u32 = 44_100;
 const GEARS: [f32; 5] = [0.0, 8.0, 15.0, 22.5, 34.0];
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, make_sounds)
-        .add_systems(Update, (start_engines, run_engines, one_offs));
+    app.add_systems(Startup, make_sounds).add_systems(
+        Update,
+        (start_engines, run_engines, one_offs, fight_sounds, ring),
+    );
 }
 
 #[derive(Resource)]
@@ -25,7 +30,17 @@ struct Sounds {
     shot: Handle<AudioSource>,
     crash: Handle<AudioSource>,
     click: Handle<AudioSource>,
+    quiet_shot: Handle<AudioSource>,
+    boom: Handle<AudioSource>,
+    shout: Handle<AudioSource>,
+    swish: Handle<AudioSource>,
 }
+
+#[derive(Component)]
+struct Siren;
+
+/// Seconds the alarm rings.
+const RINGS: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -99,6 +114,48 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
     let click = add(0.09, &mut |i, t| {
         (noise(i) * 0.25 + (t * 320.0 * TAU).sin()) * (-t * 55.0).exp() * 0.6
     });
+    let mut puff = 0.0;
+    let quiet_shot = add(0.2, &mut |i, t| {
+        puff += (noise(i) - puff) * 0.22;
+        let clack = (t * 900.0 * TAU).sin() * (-(t - 0.07).abs() * 160.0).exp() * 0.18;
+        (puff * (-t * 30.0).exp() * 1.7 + clack).tanh() * 0.7
+    });
+    let mut rumble = 0.0;
+    let boom = add(2.2, &mut |i, t| {
+        rumble += (noise(i) - rumble) * (0.02 + 0.3 * (-t * 5.0).exp());
+        let thump = (TAU * (48.0 * t - 9.0 * t * t)).sin() * (-t * 2.6).exp();
+        (rumble * (-t * 1.9).exp() * 3.2 + thump).tanh() * 0.95
+    });
+    // Somebody calls: a buzz through a mouth that opens.
+    let shout = add(0.42, &mut |_, t| {
+        let pitch = 210.0 - 90.0 * (t - 0.12).max(0.0);
+        let buzz: f32 = (1..14)
+            .map(|k| {
+                let f = pitch * k as f32;
+                let mouth = (-((f - 650.0 - 700.0 * t) / 420.0).powi(2)).exp();
+                (t * f * TAU).sin() * (mouth + 0.08)
+            })
+            .sum();
+        let shape = (t * 30.0).min(1.0) * ((0.42 - t) * 9.0).clamp(0.0, 1.0);
+        (buzz * shape * 0.7).tanh() * 0.8
+    });
+    let mut air = 0.0;
+    let swish = add(0.22, &mut |i, t| {
+        let open = (t / 0.22 * std::f32::consts::PI).sin();
+        air += (noise(i) - air) * (0.1 + 0.4 * open);
+        air * open * 0.5
+    });
+    let siren = add(2.0, &mut |_, t| {
+        // Up and down once, ending on the wave it began with.
+        let turn = t * 620.0 - (t * 0.5 * TAU).cos() * 190.0 / (0.5 * TAU);
+        let wave = (turn * TAU).sin();
+        (wave * 2.2).tanh() * 0.6
+    });
+    commands.spawn((
+        Siren,
+        AudioPlayer(siren),
+        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+    ));
     commands.spawn((
         Wind,
         AudioPlayer(wind),
@@ -110,6 +167,10 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
         shot,
         crash,
         click,
+        quiet_shot,
+        boom,
+        shout,
+        swish,
     });
 }
 
@@ -166,8 +227,8 @@ fn run_engines(
     ear: Query<&Transform, With<Camera3d>>,
     seat: Res<MySeat>,
     cars: Query<(&Car, &Wheels, &Effort, &Transform)>,
-    mut loops: Query<(&mut CarLoop, &mut AudioSink), Without<Wind>>,
-    mut wind: Query<&mut AudioSink, With<Wind>>,
+    mut loops: Query<(&mut CarLoop, &mut AudioSink), (Without<Wind>, Without<Siren>)>,
+    mut wind: Query<&mut AudioSink, (With<Wind>, Without<Siren>)>,
 ) {
     let ease = |rate: f32| 1.0 - (-rate * time.delta_secs()).exp();
     let quiet = paused.is_paused() || !net.phase().in_game();
@@ -179,7 +240,8 @@ fn run_engines(
         let volume = match l.kind {
             _ if quiet => 0.0,
             // Off while nobody is at the wheel.
-            Kind::Engine if car.driver.is_none() => 0.0,
+            // But not the truck that comes by itself.
+            Kind::Engine if car.driver.is_none() && effort.gas < 0.02 && wheels.speed < 3.0 => 0.0,
             Kind::Engine => 0.22 + 0.3 * effort.gas,
             Kind::Skid => wheels.slip * 0.55,
         } * near(at.translation, ear);
@@ -233,7 +295,12 @@ fn one_offs(
             0.5 * near(shot.from, ear).sqrt()
         };
         let wobble = course::random((shot.from.x * 997.0) as i32, 0, 5) * 0.1;
-        play(&sounds.shot, volume, 0.95 + wobble);
+        match shot.gun {
+            Gun::Rifle => play(&sounds.quiet_shot, volume * 0.8, 0.9 + wobble),
+            // Lighter than the one on the car.
+            Gun::Auto => play(&sounds.shot, volume * 0.75, 1.25 + wobble),
+            Gun::Car => play(&sounds.shot, volume, 0.95 + wobble),
+        }
     }
     for impact in impacts.read() {
         let volume = (impact.strength / 12.0).min(1.0) * near(impact.at, ear);
@@ -245,6 +312,68 @@ fn one_offs(
     }
     for _ in seats.read() {
         play(&sounds.click, 0.5, 1.0);
+    }
+}
+
+fn fight_sounds(
+    mut commands: Commands,
+    sounds: Res<Sounds>,
+    ear: Query<&Transform, With<Camera3d>>,
+    guards: Query<(&Guard, &Transform)>,
+    mut booms: MessageReader<Boom>,
+    mut shouts: MessageReader<Shout>,
+    mut slashes: MessageReader<Slash>,
+) {
+    let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
+    let mut play = |source: &Handle<AudioSource>, volume: f32, speed: f32| {
+        commands.spawn((
+            AudioPlayer(source.clone()),
+            PlaybackSettings {
+                mode: PlaybackMode::Despawn,
+                volume: Volume::Linear(volume),
+                speed,
+                ..default()
+            },
+        ));
+    };
+    for boom in booms.read() {
+        play(&sounds.boom, near(boom.at, ear).powf(0.25), 1.0);
+    }
+    for shout in shouts.read() {
+        if let Some((guard, at)) = guards.iter().find(|g| g.0.id == shout.guard) {
+            let voice = 0.9 + f32::from(guard.id % 4) * 0.07;
+            play(&sounds.shout, near(at.translation, ear).powf(0.35), voice);
+        }
+    }
+    for _ in slashes.read() {
+        play(&sounds.swish, 0.5, 1.0);
+    }
+}
+
+fn ring(
+    time: Res<Time>,
+    net: Res<Net>,
+    paused: Res<Time<Virtual>>,
+    depot: Query<&Depot>,
+    ear: Query<&Transform, With<Camera3d>>,
+    mut rung: Local<f32>,
+    mut siren: Query<&mut AudioSink, With<Siren>>,
+) {
+    let rings = depot.single().is_ok_and(|d| d.alarm == Alarm::Ringing);
+    *rung = if rings {
+        *rung + time.delta_secs()
+    } else {
+        0.0
+    };
+    let quiet = paused.is_paused() || !net.phase().in_game();
+    let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
+    let volume = if rings && !quiet && *rung < RINGS {
+        0.4 * near(depot::place(depot::ALARM, 2.0), ear).powf(0.3)
+    } else {
+        0.0
+    };
+    for mut sink in &mut siren {
+        sink.set_volume(Volume::Linear(volume));
     }
 }
 

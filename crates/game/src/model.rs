@@ -358,6 +358,14 @@ pub fn wheel() -> Mesh {
 /// Feet at 0, looking along -Z. `seated` has no legs.
 pub fn person(vest: &str, seated: bool) -> Mesh {
     let mut p = Part::default();
+    body(&mut p, vest, seated);
+    if !seated {
+        held(&mut p);
+    }
+    p.build()
+}
+
+fn body(p: &mut Part, vest: &str, seated: bool) {
     if !seated {
         for s in [-1.0, 1.0] {
             p.cube("57513f", [0.17, 0.8, 0.2], [s * 0.11, 0.44, 0.0]);
@@ -380,6 +388,106 @@ pub fn person(vest: &str, seated: bool) -> Mesh {
     p.cube(DARK, [0.23, 0.07, 0.05], [0.0, 1.62, -0.11]);
     p.cube(vest, [0.26, 0.1, 0.28], [0.0, 1.73, 0.01]);
     p.cube(vest, [0.24, 0.03, 0.12], [0.0, 1.69, -0.18]);
+}
+
+/// A guard: like a player, but in dark clothes, with a gun in both hands.
+pub fn guard() -> Mesh {
+    let mut p = Part::default();
+    body(&mut p, "4a4f58", false);
+    p.cube("7a2f2a", [0.47, 0.09, 0.29], [0.0, 1.3, 0.0]);
+    held(&mut p);
+    p.build()
+}
+
+/// What a person on foot carries, as others see it.
+fn held(p: &mut Part) {
+    p.cube(DARK, [0.07, 0.12, 0.62], [0.1, 1.16, -0.42]);
+    p.bar(DARK, [0.1, 1.18, -0.7], [0.1, 1.18, -1.0], 0.02);
+    p.cube(DARK, [0.05, 0.2, 0.08], [0.1, 1.04, -0.42]);
+}
+
+/// Hands that hold something along -Z, seen from behind it.
+fn hands(p: &mut Part, grip: f32, front: f32) {
+    p.bar(
+        OLIVE_DARK,
+        [0.12, -0.26, 0.34],
+        [0.03, -0.09, grip + 0.05],
+        0.045,
+    );
+    p.cube(SKIN, [0.07, 0.09, 0.09], [0.015, -0.08, grip]);
+    p.bar(
+        OLIVE_DARK,
+        [-0.26, -0.28, 0.2],
+        [-0.05, -0.08, front + 0.06],
+        0.045,
+    );
+    p.cube(SKIN, [0.08, 0.07, 0.1], [-0.01, -0.05, front]);
+}
+
+pub fn automatic(in_hand: bool) -> Mesh {
+    let mut p = Part::default();
+    p.cube(DARK, [0.055, 0.09, 0.42], [0.0, 0.0, 0.0]);
+    p.cube(STEEL, [0.05, 0.05, 0.2], [0.0, 0.0, -0.28]);
+    p.bar(DARK, [0.0, 0.015, -0.36], [0.0, 0.015, -0.5], 0.013);
+    p.cube(DARK, [0.035, 0.17, 0.06], [0.0, -0.11, -0.1]);
+    p.cube(DARK, [0.035, 0.1, 0.045], [0.0, -0.08, 0.1]);
+    p.cube(OLIVE_DARK, [0.045, 0.08, 0.18], [0.0, -0.02, 0.28]);
+    // Open sights, to look over.
+    for s in [-1.0, 1.0] {
+        p.cube(DARK, [0.008, 0.035, 0.02], [s * 0.017, 0.065, 0.1]);
+    }
+    p.cube(RED, [0.007, 0.03, 0.01], [0.0, 0.062, -0.34]);
+    if in_hand {
+        hands(&mut p, 0.1, -0.26);
+    }
+    p.build()
+}
+
+pub fn rifle(in_hand: bool) -> Mesh {
+    let mut p = Part::default();
+    p.cube(WOOD, [0.055, 0.08, 0.7], [0.0, -0.02, 0.0]);
+    p.cube(DARK, [0.04, 0.05, 0.4], [0.0, 0.035, -0.05]);
+    p.bar(DARK, [0.0, 0.035, -0.2], [0.0, 0.035, -0.62], 0.014);
+    // The quiet part.
+    p.bar(DARK, [0.0, 0.035, -0.6], [0.0, 0.035, -0.84], 0.025);
+    p.bar(DARK, [0.0, 0.1, 0.13], [0.0, 0.1, -0.17], 0.026);
+    p.bar(STEEL, [0.0, 0.1, -0.12], [0.0, 0.1, -0.2], 0.036);
+    p.cube(DARK, [0.02, 0.05, 0.03], [0.0, 0.07, 0.0]);
+    if in_hand {
+        hands(&mut p, 0.16, -0.24);
+    }
+    p.build()
+}
+
+pub fn knife() -> Mesh {
+    let mut p = Part::default();
+    p.cube(STEEL, [0.012, 0.04, 0.2], [0.0, 0.0, -0.16]);
+    p.cube(DARK, [0.03, 0.045, 0.12], [0.0, 0.0, 0.0]);
+    p.cube(SKIN, [0.08, 0.09, 0.09], [0.0, -0.01, 0.01]);
+    p.bar(OLIVE_DARK, [0.0, -0.02, 0.04], [0.02, -0.2, 0.36], 0.045);
+    p.build()
+}
+
+/// The guards' truck: on the jeep's wheels, but boxy, with an open bed.
+pub fn truck() -> Mesh {
+    let (body, trim) = ("5d6670", "444b54");
+    let mut p = Part::default();
+    p.cube(DARK, [1.4, 0.34, 4.4], [0.0, 0.74, 0.0]);
+    p.cube(body, [1.8, 0.62, 1.5], [0.0, 1.2, -1.5]);
+    p.cube(trim, [1.7, 0.1, 1.3], [0.0, 1.55, -1.5]);
+    p.cube(body, [1.8, 0.5, 0.9], [0.0, 1.15, -0.3]);
+    for s in [-1.0, 1.0] {
+        p.bar(trim, [s * 0.82, 1.4, -0.72], [s * 0.76, 2.0, -0.55], 0.05);
+        p.bar(trim, [s * 0.8, 1.4, 0.12], [s * 0.76, 2.0, 0.1], 0.05);
+        p.cone(LAMP, 0.13, 0.12, 0.08, 10, along(s * 0.62, 1.2, -2.28));
+        p.cube(RED, [0.14, 0.14, 0.05], [s * 0.75, 1.05, 2.28]);
+        p.cube(body, [0.08, 0.5, 2.1], [s * 0.88, 1.32, 1.2]);
+    }
+    p.cube(trim, [1.66, 0.08, 0.8], [0.0, 2.02, -0.22]);
+    p.cube(trim, [1.8, 0.08, 2.1], [0.0, 1.05, 1.2]);
+    p.cube(DARK, [1.0, 0.3, 0.06], [0.0, 1.15, -2.27]);
+    p.cube(DARK, [1.84, 0.24, 0.2], [0.0, 0.7, -2.35]);
+    p.bar(STEEL, [0.0, 1.05, 0.78], [0.0, 2.02, 0.78], 0.06);
     p.build()
 }
 
@@ -457,6 +565,17 @@ pub fn ramp(ramp: &course::Ramp) -> Mesh {
     let stripe = |t: f32| [a.lerp(c, t), b.lerp(d, t)].map(|p| p + Vec3::Y * 0.02);
     let ([l0, r0], [l1, r1]) = (stripe(0.86), stripe(0.94));
     p.face(WHITE, &[l0, r0, r1, l1]);
+    p.build()
+}
+
+/// The same shape as a ramp, but of earth.
+pub fn dirt_bank(ramp: &course::Ramp) -> Mesh {
+    let mut p = Part::default();
+    let [a, b, c, d, e, f] = ramp.points();
+    p.face("b08d5b", &[a, b, d, c]);
+    p.face("8f7146", &[c, d, f, e]);
+    p.face("997a4c", &[a, c, e]);
+    p.face("997a4c", &[b, f, d]);
     p.build()
 }
 

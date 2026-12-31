@@ -6,7 +6,7 @@
 //! gives way when rammed until the news of the crash has gone round.
 
 use crate::car::{self, Pedals, Wheels};
-use crate::{Layer, course};
+use crate::{Layer, course, depot};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
@@ -58,6 +58,12 @@ impl Car {
         [Seat::Driver, Seat::Gunner]
             .into_iter()
             .find(|s| self.seat(*s) == Some(player))
+    }
+
+    pub(crate) fn put_out(&mut self, player: u8) {
+        if let Some(seat) = self.seat_of(player) {
+            *self.seat_mut(seat) = None;
+        }
     }
 
     /// Whoever aims the gun: the driver has it while nobody stands at it.
@@ -191,6 +197,15 @@ pub struct SendDelay {
     pub jitter: Duration,
 }
 
+/// On the host: a car that drives itself, such as the guards' truck. Nobody
+/// can get in meanwhile.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct AutoPilot(pub Pedals);
+
+/// Put the cars of the depot back where they started. On the host.
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct ParkAgain;
+
 /// On a car that this device moves.
 #[derive(Component)]
 pub struct Mine;
@@ -222,6 +237,7 @@ pub fn plugin(app: &mut App) {
         .add_client_message::<MyCar>(Channel::Unreliable)
         .add_client_message::<SeatRequest>(Channel::Ordered)
         .add_server_message::<PleaseSetUpright>(Channel::Ordered)
+        .add_message::<ParkAgain>()
         .init_resource::<DriverInput>()
         .init_resource::<MySeat>()
         .init_resource::<SendDelay>()
@@ -229,6 +245,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 park_cars,
+                park_again,
                 empty_seats,
                 hand_out_seats,
                 hear_drivers,
@@ -273,21 +290,52 @@ fn park_cars(
     if phase != Phase::Hosting {
         return;
     }
-    for (id, (at, heading)) in course::PARKING.into_iter().enumerate() {
-        let view = CarView {
-            position: at + Vec3::Y * (car::RIDE_HEIGHT + 0.05),
-            rotation: Quat::from_rotation_y(heading),
-            ..default()
-        };
-        commands.spawn((
-            Replicated,
-            Car {
-                id: id as u8,
-                driver: None,
-                gunner: None,
-            },
-            CarNews { view, ..default() },
-        ));
+    for (id, at, heading) in parking() {
+        park(&mut commands, id, at, heading);
+    }
+}
+
+/// Every car, with its place and heading.
+fn parking() -> impl Iterator<Item = (u8, Vec3, f32)> {
+    let course = course::PARKING.into_iter().enumerate();
+    let course = course.map(|(id, (at, heading))| (id as u8, at, heading));
+    // Not exactly on the ground, which may slope.
+    let depot =
+        depot::CARS.map(|(id, at, heading)| (id, depot::on_ground(at) + Vec3::Y * 0.2, heading));
+    course.chain(depot)
+}
+
+fn park(commands: &mut Commands, id: u8, at: Vec3, heading: f32) {
+    let view = CarView {
+        position: at + Vec3::Y * (car::RIDE_HEIGHT + 0.05),
+        rotation: Quat::from_rotation_y(heading),
+        ..default()
+    };
+    commands.spawn((
+        Replicated,
+        Car {
+            id,
+            driver: None,
+            gunner: None,
+        },
+        CarNews { view, ..default() },
+    ));
+}
+
+fn park_again(
+    mut commands: Commands,
+    mut requests: MessageReader<ParkAgain>,
+    old: Query<(Entity, &Car)>,
+) {
+    if requests.read().count() == 0 {
+        return;
+    }
+    let here = |id: u8| usize::from(id) >= course::PARKING.len();
+    for (entity, _) in old.iter().filter(|c| here(c.1.id)) {
+        commands.entity(entity).despawn();
+    }
+    for (id, at, heading) in parking().filter(|c| here(c.0)) {
+        park(&mut commands, id, at, heading);
     }
 }
 
@@ -311,8 +359,11 @@ fn hand_out_seats(
     mut requests: MessageReader<FromClient<SeatRequest>>,
     senders: Senders,
     mut cars: Query<&mut Car>,
+    busy: Query<Entity, With<AutoPilot>>,
     mut upright: MessageWriter<ToClients<PleaseSetUpright>>,
 ) {
+    let taken = busy.iter().filter_map(|e| Some(cars.get(e).ok()?.id));
+    let taken: Vec<u8> = taken.collect();
     for request in requests.read() {
         let Some(me) = senders.player(request.client_id) else {
             continue;
@@ -320,7 +371,7 @@ fn hand_out_seats(
         match request.message {
             SeatRequest::Take { car, seat } => {
                 let free = |c: &Car| c.id == car && c.seat(seat).is_none();
-                if !cars.iter().any(free) {
+                if !cars.iter().any(free) || taken.contains(&car) {
                     continue;
                 }
                 for mut c in &mut cars {
@@ -494,6 +545,7 @@ fn drive_mine(
         &mut Effort,
         &mut Knocks,
         &mut Follows,
+        Option<&AutoPilot>,
     )>,
 ) {
     for (
@@ -506,6 +558,7 @@ fn drive_mine(
         mut effort,
         mut knocks,
         mut follows,
+        pilot,
     ) in &mut cars
     {
         // Another device moves it, and has said so.
@@ -520,7 +573,9 @@ fn drive_mine(
                 strength: was.distance(velocity.0),
             };
         }
-        let driver = (seat.drives() == Some(entity)).then_some(input.0);
+        let driver = (seat.drives() == Some(entity))
+            .then_some(input.0)
+            .or(pilot.map(|p| p.0));
         car::drive(
             &space,
             entity,
@@ -557,8 +612,7 @@ fn help_up(
     for (c, wheels, mut at, mut turn, mut velocity, mut spin) in &mut cars {
         let fell = at.0.y < -40.0;
         if fell {
-            let (place, _) = course::PARKING[usize::from(c.id) % course::PARKING.len()];
-            at.0 = place;
+            at.0 = parking().find(|p| p.0 == c.id).map_or(at.0, |p| p.1);
         }
         if fell || wheels.needs_help() {
             car::set_upright(&mut at, &mut turn, &mut velocity, &mut spin);

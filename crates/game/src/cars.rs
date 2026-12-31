@@ -10,7 +10,10 @@ use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{LocalPlayer, MyView, Player, Shown, View};
 use tsb_sim::car::{RIDE_HEIGHT, WHEEL_RADIUS, WHEELS};
+use tsb_sim::depot::{self, Depot};
+use tsb_sim::fight::{Boom, Gun, Life};
 use tsb_sim::fleet::{Knocks, Mine};
+use tsb_sim::guards::{Guard, GuardShot};
 use tsb_sim::range::ShotSystems;
 use tsb_sim::{Car, Fired, MySeat, Seat, ShotSeen, Wheels, course};
 
@@ -30,8 +33,8 @@ pub fn plugin(app: &mut App) {
             (
                 (dress_cars, dress_players),
                 (turn_wheels, aim_guns, seat_players),
-                (see_shots, feel_impacts),
-                (throw_dust, fly, drift, calm_down),
+                (see_shots, see_guard_shots, see_booms, feel_impacts),
+                (throw_dust, smoulder, fly, drift, calm_down),
             )
                 .chain()
                 .after(ShotSystems),
@@ -47,6 +50,7 @@ pub struct Shake(pub f32);
 pub struct Shot {
     pub from: Vec3,
     pub mine: bool,
+    pub gun: Gun,
 }
 
 /// A car hit something.
@@ -59,12 +63,12 @@ pub struct Impact {
 
 #[derive(Resource)]
 struct Look {
-    cars: [Handle<Mesh>; 2],
+    cars: [Handle<Mesh>; 5],
     wheel: Handle<Mesh>,
     gun: Handle<Mesh>,
     puff: Handle<Mesh>,
     tracer: Handle<Mesh>,
-    dust: [Handle<StandardMaterial>; 2],
+    dust: [Handle<StandardMaterial>; 3],
     glow: Handle<StandardMaterial>,
 }
 
@@ -72,7 +76,7 @@ struct Look {
 struct Wheel(usize, f32);
 
 #[derive(Component)]
-struct Gun;
+struct Mounted;
 
 /// The two bodies of a player: on foot and in a car.
 #[derive(Component)]
@@ -105,11 +109,14 @@ fn load(
             ..StandardMaterial::from(model::paint(hex))
         })
     };
-    let dust = [rough("c4b28c"), rough("9a9a6a")];
+    let dust = [rough("c4b28c"), rough("9a9a6a"), rough("3b3835")];
     commands.insert_resource(Look {
         cars: [
             meshes.add(model::car(model::OLIVE, model::OLIVE_DARK)),
             meshes.add(model::car(model::SAND, model::SAND_DARK)),
+            meshes.add(model::car(model::OLIVE, model::OLIVE_DARK)),
+            meshes.add(model::car("c07a35", "8d5626")),
+            meshes.add(model::truck()),
         ],
         wheel: meshes.add(model::wheel()),
         gun: meshes.add(model::gun()),
@@ -132,7 +139,7 @@ fn dress_cars(
     let paint = MeshMaterial3d(paint.0.clone());
     let ground = Vec3::NEG_Y * RIDE_HEIGHT;
     for (entity, car) in &new {
-        let body = look.cars[usize::from(car.id) % 2].clone();
+        let body = look.cars[usize::from(car.id) % 5].clone();
         commands.entity(entity).with_children(|c| {
             c.spawn((
                 Mesh3d(body),
@@ -140,7 +147,7 @@ fn dress_cars(
                 Transform::from_translation(ground),
             ));
             c.spawn((
-                Gun,
+                Mounted,
                 Mesh3d(look.gun.clone()),
                 paint.clone(),
                 Transform::from_translation(ground + model::GUN),
@@ -195,7 +202,7 @@ fn aim_guns(
     view: Res<MyView>,
     cars: Query<(&Car, &Transform, &Children)>,
     players: Query<(&Player, Option<&Shown>, Has<LocalPlayer>)>,
-    mut guns: Query<&mut Transform, (With<Gun>, Without<Car>)>,
+    mut guns: Query<&mut Transform, (With<Mounted>, Without<Car>)>,
 ) {
     for (car, at, children) in &cars {
         let view = car.shooter().and_then(|id| view_of(id, &players, &view));
@@ -251,6 +258,7 @@ fn seat_players(
             &Player,
             Option<&Shown>,
             Has<LocalPlayer>,
+            Option<&Life>,
             &mut Transform,
             &mut Visibility,
             &Children,
@@ -259,7 +267,7 @@ fn seat_players(
     >,
     mut figures: Query<(&Figure, &mut Visibility), Without<Player>>,
 ) {
-    for (player, shown, me, mut at, mut visible, children) in &mut players {
+    for (player, shown, me, life, mut at, mut visible, children) in &mut players {
         let view = if me { Some(mine.0) } else { shown.map(|s| s.0) };
         let car = cars
             .iter()
@@ -285,6 +293,7 @@ fn seat_players(
         }
         let Some(view) = view else { continue };
         *at = match car {
+            None if life.is_some_and(|l| l.down) => crate::depot::lying(view.position, view.yaw),
             None => Transform::from_translation(view.position - Vec3::Y * EYE_HEIGHT)
                 .with_rotation(Quat::from_rotation_y(view.yaw)),
             Some((car, Seat::Driver)) => *car * Transform::from_xyz(-0.4, 0.22 - RIDE_HEIGHT, 0.24),
@@ -316,47 +325,35 @@ fn see_shots(
 ) {
     let mine = fired
         .read()
-        .filter_map(|f| Some((seat.0?.1.id, f.to, f.hit, true)));
-    let others = seen.read().filter_map(|s| {
-        let (car, _) = cars.iter().find(|c| c.0.shooter() == Some(s.by))?;
-        Some((car.id, s.to, false, false))
+        .map(|f| (seat.0.map(|s| s.1.id), None, f.to, f.hit, true, f.gun));
+    let others = seen.read().map(|s| {
+        let car = cars.iter().find(|c| c.0.shooter() == Some(s.by));
+        let car = car.filter(|_| s.gun == Gun::Car).map(|c| c.0.id);
+        (car, Some(s.by), s.to, false, false, s.gun)
     });
-    for (id, to, hit, mine) in mine.chain(others).collect::<Vec<_>>() {
-        let Some((car, at)) = cars.iter().find(|c| c.0.id == id) else {
-            continue;
+    for (car, by, to, hit, mine, gun) in mine.chain(others).collect::<Vec<_>>() {
+        let car = car.and_then(|id| cars.iter().find(|c| c.0.id == id));
+        let from = match (gun, car) {
+            (Gun::Car, Some((car, at))) => {
+                let shooter = car.shooter().and_then(|id| view_of(id, &players, &view));
+                let Some(v) = shooter else { continue };
+                let aim = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0);
+                *at * (model::GUN - Vec3::Y * RIDE_HEIGHT) + aim * model::MUZZLE
+            }
+            (Gun::Car, None) => continue,
+            _ => {
+                let shooter = match by {
+                    Some(id) => view_of(id, &players, &view),
+                    None => Some(view.0),
+                };
+                let Some(v) = shooter else { continue };
+                let aim = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0);
+                v.position + aim * Vec3::new(0.14, -0.16, -1.0)
+            }
         };
-        let Some(v) = car.shooter().and_then(|id| view_of(id, &players, &view)) else {
-            continue;
-        };
-        let aim = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0);
-        let from = *at * (model::GUN - Vec3::Y * RIDE_HEIGHT) + aim * model::MUZZLE;
-        shots.write(Shot { from, mine });
-        commands.spawn((
-            Tracer { to },
-            Mesh3d(look.tracer.clone()),
-            MeshMaterial3d(look.glow.clone()),
-            NotShadowCaster,
-            NotShadowReceiver,
-            Transform::from_translation(from)
-                .looking_at(to, Vec3::Y)
-                .with_scale(Vec3::new(1.0, 1.0, 0.01)),
-        ));
-        spawn_puff(
-            &mut commands,
-            &look,
-            true,
-            from,
-            at.forward() * 2.0,
-            0.05,
-            0.14,
-        );
-        for i in 0..3 {
-            let r =
-                |salt| course::random((to.x * 100.0) as i32 + i, (to.z * 100.0) as i32, salt) - 0.5;
-            let fling = Vec3::new(r(1) * 5.0, 2.0 + r(2) * 2.0, r(3) * 5.0);
-            spawn_puff(&mut commands, &look, hit, to, fling, 0.35, 0.12);
-        }
-        if mine {
+        shots.write(Shot { from, mine, gun });
+        draw_shot(&mut commands, &look, from, to, hit);
+        if mine && gun == Gun::Car {
             shake.0 = shake.0.max(0.16);
             for gamepad in &gamepads {
                 rumble.write(GamepadRumbleRequest::Add {
@@ -369,6 +366,155 @@ fn see_shots(
     }
 }
 
+/// A flash at one end, a streak, and dust or sparks at the other.
+fn draw_shot(commands: &mut Commands, look: &Look, from: Vec3, to: Vec3, hit: bool) {
+    draw_streak(commands, look, from, to);
+    for i in 0..3 {
+        let r = |salt| course::random((to.x * 100.0) as i32 + i, (to.z * 100.0) as i32, salt) - 0.5;
+        let fling = Vec3::new(r(1) * 5.0, 2.0 + r(2) * 2.0, r(3) * 5.0);
+        spawn_puff(commands, look, hit, to, fling, 0.35, 0.12);
+    }
+}
+
+fn draw_streak(commands: &mut Commands, look: &Look, from: Vec3, to: Vec3) {
+    commands.spawn((
+        Tracer { to },
+        Mesh3d(look.tracer.clone()),
+        MeshMaterial3d(look.glow.clone()),
+        NotShadowCaster,
+        NotShadowReceiver,
+        Transform::from_translation(from)
+            .looking_at(to, Vec3::Y)
+            .with_scale(Vec3::new(1.0, 1.0, 0.01)),
+    ));
+    let ahead = (to - from).normalize_or_zero() * 2.0;
+    spawn_puff(commands, look, true, from, ahead, 0.05, 0.1);
+}
+
+fn see_guard_shots(
+    mut commands: Commands,
+    look: Res<Look>,
+    mut seen: MessageReader<GuardShot>,
+    guards: Query<(&Guard, &Transform)>,
+    me: Query<&Player, With<LocalPlayer>>,
+    mut shots: MessageWriter<Shot>,
+    mut shake: ResMut<Shake>,
+    gamepads: Query<Entity, With<Gamepad>>,
+    mut rumble: MessageWriter<GamepadRumbleRequest>,
+) {
+    for shot in seen.read() {
+        let Some((_, at)) = guards.iter().find(|g| g.0.id == shot.guard) else {
+            continue;
+        };
+        let from = *at * Vec3::new(0.1, 1.2, -1.05);
+        // Those that miss go on, into the ground behind.
+        let way = (shot.to - from).normalize_or_zero();
+        let ground = (1..30)
+            .map(|i| shot.to + way * i as f32)
+            .find(|p| p.y < depot::on_ground(depot::on_plan(*p)).y);
+        shots.write(Shot {
+            from,
+            mine: false,
+            gun: Gun::Auto,
+        });
+        // No dust in the face of whoever is hit.
+        match (shot.hit, ground) {
+            (Some(_), _) => draw_streak(&mut commands, &look, from, shot.to),
+            (_, Some(to)) => draw_shot(&mut commands, &look, from, to, false),
+            (_, None) => draw_streak(&mut commands, &look, from, shot.to + way * 30.0),
+        }
+        if shot.hit.is_some() && shot.hit == me.single().ok().map(|p| p.id) {
+            shake.0 = shake.0.max(0.45);
+            for gamepad in &gamepads {
+                rumble.write(GamepadRumbleRequest::Add {
+                    duration: Duration::from_millis(110),
+                    intensity: GamepadRumbleIntensity::strong_motor(0.5),
+                    gamepad,
+                });
+            }
+        }
+    }
+}
+
+fn see_booms(
+    mut commands: Commands,
+    look: Res<Look>,
+    view: Res<MyView>,
+    mut booms: MessageReader<Boom>,
+    mut shake: ResMut<Shake>,
+) {
+    for boom in booms.read() {
+        let near = 1.0 - boom.at.distance(view.0.position) / 140.0;
+        shake.0 = shake.0.max(near.max(0.0) * 1.2);
+        for i in 0..46 {
+            let r = |salt| course::random(i, boom.at.z as i32, salt);
+            let out = Quat::from_rotation_y(r(1) * std::f32::consts::TAU) * Vec3::X;
+            let fling = out * (3.0 + 14.0 * r(2)) + Vec3::Y * (3.0 + 13.0 * r(3));
+            let glow = i % 3 != 0;
+            let life = if glow {
+                0.4 + 0.5 * r(4)
+            } else {
+                1.6 + 1.5 * r(4)
+            };
+            let size = 0.6 + 1.6 * r(5);
+            let at = boom.at + out * r(6);
+            spawn_cloud(&mut commands, &look, glow, at, fling, life, size);
+        }
+    }
+}
+
+/// Smoke over what is left of the fuel tanks.
+fn smoulder(
+    mut commands: Commands,
+    time: Res<Time>,
+    look: Res<Look>,
+    depot: Query<&Depot>,
+    mut due: Local<f32>,
+    mut count: Local<i32>,
+) {
+    *due += time.delta_secs();
+    if *due < 0.22 {
+        return;
+    }
+    *due = 0.0;
+    let Ok(depot) = depot.single() else { return };
+    for (i, tank) in depot::TANKS.into_iter().enumerate() {
+        if depot.blown[i] {
+            *count += 1;
+            let r = |salt| course::random(*count, i as i32, salt);
+            let from = depot::place(tank, 0.5) + Vec3::new(r(1) - 0.5, 0.0, r(2) - 0.5) * 2.5;
+            let up = Vec3::new(0.8, 4.5 + r(3) * 2.0, 0.3);
+            spawn_cloud(&mut commands, &look, false, from, up, 3.0, 0.9 + r(4));
+            spawn_cloud(&mut commands, &look, true, from, up * 0.4, 0.5, 0.45);
+        }
+    }
+}
+
+/// Fire or black smoke.
+fn spawn_cloud(
+    commands: &mut Commands,
+    look: &Look,
+    glow: bool,
+    at: Vec3,
+    velocity: Vec3,
+    life: f32,
+    size: f32,
+) {
+    let material = if glow { &look.glow } else { &look.dust[2] };
+    commands.spawn((
+        Puff {
+            velocity,
+            age: 0.0,
+            life,
+            size,
+        },
+        Mesh3d(look.puff.clone()),
+        MeshMaterial3d(material.clone()),
+        NotShadowCaster,
+        Transform::from_translation(at).with_scale(Vec3::splat(size * 0.5)),
+    ));
+}
+
 fn spawn_puff(
     commands: &mut Commands,
     look: &Look,
@@ -379,7 +525,8 @@ fn spawn_puff(
     size: f32,
 ) {
     let on_track = course::track_distance(at.x, at.z) < course::TRACK_HALF_WIDTH + 1.0
-        || at.x.hypot(at.z) < 25.0;
+        || at.x.hypot(at.z) < 25.0
+        || depot::is_here(at);
     let material = if glow {
         &look.glow
     } else {

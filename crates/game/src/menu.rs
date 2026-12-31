@@ -5,8 +5,9 @@
 use crate::player::{self, deadzone};
 use crate::update::{self, Update as SelfUpdate};
 use bevy::prelude::*;
-use tsb_net::{Net, NetCommand, PeerStatus, Phase};
-use tsb_sim::Assist;
+use tsb_net::{MyView, Net, NetCommand, PeerStatus, Phase};
+use tsb_sim::fight::Act;
+use tsb_sim::{Assist, depot};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Menu>()
@@ -22,6 +23,9 @@ enum Action {
     Restart,
     /// Switch the driving help.
     Assist,
+    /// Start the base again.
+    Again,
+    GoTo(player::Place),
     Leave,
     RelayOnly(bool),
     Quit,
@@ -80,6 +84,8 @@ struct Situation {
     peers: Vec<Peer>,
     update_ready: bool,
     assist: Assist,
+    /// The player is at the depot, not on the driving course.
+    at_depot: bool,
     /// Only on test builds: whether the relay is forced.
     relay_only: Option<bool>,
 }
@@ -140,6 +146,18 @@ fn screen(s: Situation) -> Option<Screen> {
             Assist::Light => "Driving help: a little",
         };
         out.buttons.push(button(Action::Assist, text));
+        if s.phase == Phase::Hosting {
+            out.buttons
+                .push(button(Action::Again, "Start the base again"));
+        }
+        out.buttons.push(if s.at_depot {
+            button(
+                Action::GoTo(player::Place::Course),
+                "Go to the driving course",
+            )
+        } else {
+            button(Action::GoTo(player::Place::Depot), "Go to the fuel depot")
+        });
     }
     match s.relay_only {
         Some(true) => out.buttons.push(button(
@@ -163,6 +181,7 @@ fn refresh(
     net: Res<Net>,
     update: Res<SelfUpdate>,
     options: Res<player::Options>,
+    view: Res<MyView>,
     mut menu: ResMut<Menu>,
 ) {
     if !net.phase().in_game() {
@@ -186,6 +205,7 @@ fn refresh(
             .collect(),
         update_ready: update.ready(),
         assist: options.assist,
+        at_depot: depot::is_here(view.0.position),
         relay_only: (net.has_identity() && update::IS_TEST_BUILD).then(|| net.relay_only()),
     });
     menu.show(screen);
@@ -208,6 +228,8 @@ fn read_input(
     mut options: ResMut<player::Options>,
     net: Res<Net>,
     mut requests: MessageWriter<NetCommand>,
+    mut acts: MessageWriter<Act>,
+    mut trips: MessageWriter<player::GoTo>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let pad = |b| gamepads.iter().any(|g| g.just_pressed(b));
@@ -270,6 +292,14 @@ fn read_input(
                 Assist::Full => Assist::Light,
                 Assist::Light => Assist::Full,
             };
+        }
+        Action::Again => {
+            acts.write(Act::Restart);
+            menu.paused = false;
+        }
+        Action::GoTo(place) => {
+            trips.write(player::GoTo(place));
+            menu.paused = false;
         }
         Action::Resume => menu.paused = false,
         Action::Restart => update::restart(&mut exit),
@@ -384,6 +414,7 @@ mod tests {
             }],
             update_ready: false,
             assist: Assist::Full,
+            at_depot: true,
             relay_only: None,
         }
     }
@@ -401,14 +432,29 @@ mod tests {
         let paused = screen(at(Phase::Hosting, PeerStatus::CanJoin)).unwrap();
         assert_eq!(
             labels(&paused),
-            ["Resume", "Join Ann", "Driving help: full", "Leave game"]
+            [
+                "Resume",
+                "Join Ann",
+                "Driving help: full",
+                "Start the base again",
+                "Go to the driving course",
+                "Leave game"
+            ]
         );
     }
 
     #[test]
     fn a_guest_is_not_offered_another_join() {
         let s = screen(at(Phase::Guest { peer: 0 }, PeerStatus::CanJoin)).unwrap();
-        assert_eq!(labels(&s), ["Resume", "Driving help: full", "Leave game"]);
+        assert_eq!(
+            labels(&s),
+            [
+                "Resume",
+                "Driving help: full",
+                "Go to the driving course",
+                "Leave game"
+            ]
+        );
     }
 
     #[test]

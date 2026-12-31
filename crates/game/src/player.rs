@@ -1,27 +1,39 @@
-//! The local player: walking, getting in and out of cars, driving, and the
-//! camera. Gamepad only; the buttons are listed in `hud.rs`.
+//! The local player: walking, shooting, using things, getting in and out of
+//! cars, driving, and the camera. Gamepad only; the buttons are listed in `hud.rs`.
 
 use crate::cars::Shake;
 use crate::menu::Menu;
 use crate::model;
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, View};
+use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, Shown, View};
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
+use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_sim::fight::{self, Act, Arms, Gun, Life, Slash};
 use tsb_sim::fleet::CarSystems;
+use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::Trigger;
-use tsb_sim::{Assist, Car, DriverInput, Layer, MySeat, Seat, SeatRequest, Wheels};
+use tsb_sim::{Assist, Car, DriverInput, Fired, Layer, MySeat, Seat, SeatRequest, Wheels};
 
 const WALK_SPEED: f32 = 5.0;
+const CROUCH_SPEED: f32 = 2.4;
+/// Metres per second upwards: a good metre high.
+const JUMP: f32 = 5.6;
 const SPRINT_SPEED: f32 = 9.0;
 /// Radians per second at full stick deflection.
 const LOOK_SPEED: f32 = 2.6;
 pub const EYE_HEIGHT: f32 = 1.7;
 const RADIUS: f32 = 0.35;
 const TALL: f32 = 1.8;
+/// Crouching: the eyes, and the whole body. Lying: the eyes.
+const LOW_EYES: f32 = 1.05;
+const LOW: f32 = 1.2;
+const LYING_EYES: f32 = 0.4;
 const DEADZONE: f32 = 0.12;
 const FOV: f32 = 80.0;
 const ZOOMED_FOV: f32 = 42.0;
+const AIMED_FOV: f32 = 55.0;
+const SCOPE_FOV: f32 = 13.0;
 /// Get in from this close to a seat.
 const REACH: f32 = 2.6;
 /// Looking around while driving goes back to straight ahead after this.
@@ -35,13 +47,16 @@ const GUNNER_EYE: Vec3 = Vec3::new(0.0, 0.3, 0.72);
 pub fn plugin(app: &mut App) {
     app.init_resource::<Options>()
         .init_resource::<Prompt>()
+        .add_message::<GoTo>()
         .add_systems(Startup, spawn)
         .add_systems(
             Update,
             (
                 enter_game,
                 change_seats,
+                go_to,
                 buttons,
+                fight_buttons,
                 pedals,
                 look,
                 walk,
@@ -62,9 +77,46 @@ pub struct Options {
     pub chase: bool,
 }
 
-/// What X would do now, for the screen.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Prompt(pub Option<(u8, Seat)>);
+/// What X would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    Seat(u8, Seat),
+    CutAlarm,
+    Stash(u8),
+    Revive(u8),
+}
+
+impl Offer {
+    /// Seconds to hold X.
+    fn takes(self) -> f32 {
+        match self {
+            Offer::Seat(..) => 0.0,
+            Offer::CutAlarm => 1.3,
+            Offer::Stash(_) => 0.9,
+            Offer::Revive(_) => 2.5,
+        }
+    }
+}
+
+/// What the buttons would do now, for the screen.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Prompt {
+    pub offer: Option<Offer>,
+    /// How far along X is, 0 to 1.
+    pub held: f32,
+    /// A guard is within reach of the knife, and does not know.
+    pub stab: bool,
+}
+
+/// Take the local player somewhere at once.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct GoTo(pub Place);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Depot,
+    Course,
+}
 
 /// The local player's body and view. Yaw and pitch are kept apart so that the
 /// camera never rolls by itself.
@@ -81,6 +133,43 @@ pub struct FirstPerson {
     /// Smoothed: where the chase camera looks from, and the height of the gun.
     chase_yaw: f32,
     height: Option<f32>,
+    /// Height of the eyes above the feet. 0 before the first frame.
+    eyes: f32,
+    pub crouched: bool,
+    running: bool,
+    grounded: bool,
+    /// Metres walked, for the swing of the hands.
+    walked: f32,
+    /// Put here as soon as out of the car.
+    waiting: Option<Vec3>,
+    /// For pictures: as if the zoom button was held.
+    pub force_zoom: bool,
+}
+
+impl FirstPerson {
+    fn at(feet: Vec3) -> Self {
+        Self {
+            feet,
+            eyes: EYE_HEIGHT,
+            ..default()
+        }
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn stride(&self) -> f32 {
+        self.walked * 2.2
+    }
+
+    /// For pictures.
+    pub fn put(&mut self, feet: Vec3, look_at: Vec3) {
+        self.feet = feet;
+        let eyes = feet + Vec3::Y * self.eyes;
+        let look = Transform::from_translation(eyes).looking_at(look_at, Vec3::Y);
+        (self.yaw, self.pitch, _) = look.rotation.to_euler(EulerRot::YXZ);
+    }
 }
 
 fn spawn(mut commands: Commands) {
@@ -96,15 +185,12 @@ fn spawn(mut commands: Commands) {
             falloff: FogFalloff::ExponentialSquared { density: 0.0042 },
             ..default()
         },
-        Transform::from_translation(start_position(0) + Vec3::Y * EYE_HEIGHT),
-        FirstPerson {
-            feet: start_position(0),
-            ..default()
-        },
+        Transform::from_translation(depot::start(0) + Vec3::Y * EYE_HEIGHT),
+        FirstPerson::at(depot::start(0)),
     ));
 }
 
-/// Side by side behind the cars.
+/// On the driving course: side by side behind the cars.
 fn start_position(id: u8) -> Vec3 {
     Vec3::new(f32::from(id) * 2.5 - 1.2, 0.0, 4.0)
 }
@@ -134,10 +220,48 @@ fn enter_game(
         return;
     }
     for mut fp in &mut players {
-        *fp = FirstPerson {
-            feet: start_position(me.id),
-            ..default()
-        };
+        *fp = FirstPerson::at(depot::start(me.id));
+    }
+}
+
+/// From the menu, or when the host puts the player back at the start.
+fn go_to(
+    mut wishes: MessageReader<GoTo>,
+    me: Query<(&Player, &Life), With<LocalPlayer>>,
+    seat: Res<MySeat>,
+    mut last: Local<Option<u8>>,
+    mut arms: ResMut<Arms>,
+    mut requests: MessageWriter<SeatRequest>,
+    mut players: Query<&mut FirstPerson>,
+) {
+    let wish = wishes.read().last().copied();
+    let Ok((me, life)) = me.single() else {
+        *last = None;
+        return;
+    };
+    let Ok(mut fp) = players.single_mut() else {
+        return;
+    };
+    let again = last.replace(life.again).is_some_and(|l| l != life.again);
+    let place = match wish {
+        _ if again => Some(depot::start(me.id)),
+        Some(GoTo(Place::Depot)) => Some(depot::start(me.id)),
+        Some(GoTo(Place::Course)) => Some(start_position(me.id)),
+        None => None,
+    };
+    if let Some(place) = place {
+        fp.waiting = Some(place);
+        if seat.0.is_some() {
+            requests.write(SeatRequest::Leave);
+        }
+    }
+    if again {
+        *arms = default();
+    }
+    if seat.0.is_none()
+        && let Some(place) = fp.waiting.take()
+    {
+        *fp = FirstPerson::at(place);
     }
 }
 
@@ -159,6 +283,7 @@ fn change_seats(
     };
     let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
     (fp.yaw, fp.pitch, fp.zoom, fp.height) = (yaw, pitch, 0.0, None);
+    (fp.crouched, fp.running) = (false, false);
     match now {
         Some((car, Seat::Driver)) => {
             (fp.yaw, fp.pitch) = (0.0, 0.0);
@@ -176,7 +301,7 @@ fn change_seats(
                 fp.feet = camera.translation - Vec3::Y * EYE_HEIGHT;
                 return;
             };
-            let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car]);
+            let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car, Layer::Fence]);
             let beside = [Vec3::X * -1.7, Vec3::X * 1.7, Vec3::Z * 3.2]
                 .map(|side| car.translation + Quat::from_rotation_y(heading(car)) * side);
             let ground = |p: Vec3| {
@@ -204,7 +329,13 @@ fn buttons(
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
     cars: Query<(&Car, &Transform)>,
+    depot: Query<&Depot>,
+    lives: Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
     players: Query<&FirstPerson>,
+    time: Res<Time>,
+    mut arms: ResMut<Arms>,
+    mut acts: MessageWriter<Act>,
+    mut held: Local<(Option<Offer>, f32)>,
     mut options: ResMut<Options>,
     mut prompt: ResMut<Prompt>,
     mut requests: MessageWriter<SeatRequest>,
@@ -237,16 +368,131 @@ fn buttons(
             }
             None => {
                 let feet = players.single().map_or(Vec3::ZERO, |fp| fp.feet);
-                offer = nearest_seat(feet, &cars);
-                if let Some((car, seat)) = offer
-                    && pressed(GamepadButton::West)
-                {
-                    requests.write(SeatRequest::Take { car, seat });
+                if !lives.iter().any(|l| l.3 && l.1.down) {
+                    offer = nearest_use(feet, depot.single().ok(), &lives)
+                        .or_else(|| nearest_seat(feet, &cars).map(|(c, s)| Offer::Seat(c, s)));
+                }
+                if pressed(GamepadButton::West) {
+                    match offer {
+                        Some(Offer::Seat(car, seat)) => {
+                            requests.write(SeatRequest::Take { car, seat });
+                        }
+                        Some(_) => *held = (offer, 0.0),
+                        None => arms.reload(),
+                    }
                 }
             }
         }
     }
-    prompt.set_if_neq(Prompt(offer));
+    // Things that take a while.
+    let holding = gamepads.iter().any(|g| g.pressed(GamepadButton::West));
+    if offer.is_none() || held.0 != offer || !holding {
+        *held = (None, 0.0);
+    }
+    if let Some(what) = held.0 {
+        held.1 += time.delta_secs() / what.takes();
+        if held.1 >= 1.0 {
+            *held = (None, 0.0);
+            match what {
+                Offer::CutAlarm => acts.write(Act::CutAlarm),
+                Offer::Stash(i) => acts.write(Act::OpenStash(i)),
+                Offer::Revive(id) => acts.write(Act::Revive(id)),
+                Offer::Seat(..) => unreachable!("takes no time"),
+            };
+        }
+    }
+    let next = Prompt {
+        offer,
+        held: held.1,
+        ..*prompt
+    };
+    prompt.set_if_neq(next);
+}
+
+/// What can be used from here, the most urgent first.
+fn nearest_use(
+    feet: Vec3,
+    depot: Option<&Depot>,
+    lives: &Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
+) -> Option<Offer> {
+    let near = |at: Vec3| {
+        let away = at - feet;
+        away.with_y(0.0).length() < fight::HANDS && away.y.abs() < 2.0
+    };
+    let friend = lives
+        .iter()
+        .find(|(_, life, shown, me)| !me && life.down && shown.is_some_and(|s| near(s.0.position)));
+    if let Some((friend, ..)) = friend {
+        return Some(Offer::Revive(friend.id));
+    }
+    let depot = depot?;
+    if depot.alarm == Alarm::Ready && near(depot::place(depot::ALARM, 0.0)) {
+        return Some(Offer::CutAlarm);
+    }
+    (0..2)
+        .find(|i| !depot.opened[*i] && near(depot::place(depot::STASHES[*i], 0.0)))
+        .map(|i| Offer::Stash(i as u8))
+}
+
+/// Swap guns, the knife, crouch, jump and run.
+fn fight_buttons(
+    net: Res<Net>,
+    menu: Res<Menu>,
+    seat: Res<MySeat>,
+    gamepads: Query<&Gamepad>,
+    space: SpatialQuery,
+    life: Query<&Life, With<LocalPlayer>>,
+    guards: Query<(&Guard, &Transform)>,
+    mut arms: ResMut<Arms>,
+    mut slashes: MessageWriter<Slash>,
+    mut players: Query<&mut FirstPerson>,
+    mut prompt: ResMut<Prompt>,
+    mut last_menu: Local<bool>,
+) {
+    let was_open = std::mem::replace(&mut *last_menu, menu.is_open());
+    let Ok(mut fp) = players.single_mut() else {
+        return;
+    };
+    let down = life.single().is_ok_and(|l| l.down);
+    if !playing(&net, &menu) || seat.0.is_some() || down || was_open {
+        prompt.set_if_neq(Prompt {
+            stab: false,
+            ..*prompt
+        });
+        return;
+    }
+    let pressed = |b| gamepads.iter().any(|g| g.just_pressed(b));
+    let stab = fight::in_reach(fp.feet, fp.yaw, guards.iter()).is_some_and(|g| g.1);
+    prompt.set_if_neq(Prompt { stab, ..*prompt });
+    if pressed(GamepadButton::RightTrigger) {
+        slashes.write(Slash);
+        arms.wait = arms.wait.max(0.35);
+    }
+    if pressed(GamepadButton::North) {
+        arms.swap();
+    }
+    if pressed(GamepadButton::LeftThumb) {
+        fp.running = !fp.running;
+    }
+    let jump = pressed(GamepadButton::South);
+    let duck = pressed(GamepadButton::East);
+    if fp.crouched && (duck || jump || fp.running) {
+        // Only where there is room to stand.
+        let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car]);
+        let from = fp.feet + Vec3::Y * 0.6;
+        let above = space.cast_ray(from, Dir3::Y, TALL - 0.55, true, &filter);
+        if above.is_none() {
+            fp.crouched = false;
+        } else {
+            fp.running = false;
+        }
+    } else if duck {
+        fp.crouched = true;
+        fp.running = false;
+    } else if jump && fp.grounded {
+        fp.falling = JUMP;
+        fp.grounded = false;
+    }
 }
 
 /// The free seat closest to where the player stands: the front half of a car
@@ -317,7 +563,7 @@ fn pedals(
                 trigger.0 = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3
                     || held(GamepadButton::RightTrigger);
             }
-            None => {}
+            None => trigger.0 = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3,
         }
     }
     input.0 = pedals;
@@ -329,9 +575,20 @@ fn look(
     menu: Res<Menu>,
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
+    arms: Res<Arms>,
+    mut fired: MessageReader<Fired>,
+    guards: Query<(&Guard, &Transform)>,
     mut players: Query<&mut FirstPerson>,
 ) {
     let dt = time.delta_secs();
+    let kick: f32 = fired
+        .read()
+        .map(|f| match f.gun {
+            Gun::Car => 0.0,
+            Gun::Auto => 0.005,
+            Gun::Rifle => 0.02,
+        })
+        .sum();
     for mut fp in &mut players {
         let playing = playing(&net, &menu);
         let mut stick: Vec2 = gamepads.iter().map(|g| deadzone(g.right_stick())).sum();
@@ -342,11 +599,36 @@ fn look(
         stick *= 0.35 + 0.65 * stick.length().min(1.0);
         let seat = seat.0.map(|s| s.2);
         let zoom = match seat {
-            Some(Seat::Gunner) if playing => axis(&gamepads, GamepadButton::LeftTrigger2),
+            Some(Seat::Driver) => 0.0,
+            _ if fp.force_zoom => 1.0,
+            None if arms.reloading > 0.0 => 0.0,
+            _ if playing => axis(&gamepads, GamepadButton::LeftTrigger2),
             _ => 0.0,
         };
         fp.zoom += (zoom - fp.zoom) * (1.0 - (-14.0 * dt).exp());
-        let speed = LOOK_SPEED * (1.0 - 0.6 * fp.zoom);
+        let slower = match (seat, arms.held) {
+            (None, Gun::Rifle) => 0.87,
+            (None, _) => 0.4,
+            _ => 0.6,
+        };
+        let mut speed = LOOK_SPEED * (1.0 - slower * fp.zoom);
+        // Easier to stay on a guard than to get there: sticks are not mice.
+        if seat.is_none() {
+            let look = Quat::from_euler(EulerRot::YXZ, fp.yaw, fp.pitch, 0.0) * Vec3::NEG_Z;
+            let eyes = fp.feet + Vec3::Y * fp.eyes;
+            let on_one = guards
+                .iter()
+                .filter(|g| g.0.mood != Mood::Dead)
+                .any(|(_, at)| {
+                    let to = at.translation + Vec3::Y * 1.2 - eyes;
+                    let along = to.dot(look);
+                    (1.5..140.0).contains(&along) && (to - look * along).length() < 0.8
+                });
+            if on_one {
+                speed *= 0.55;
+            }
+        }
+        fp.pitch += kick;
         fp.yaw -= stick.x * speed * dt;
         fp.pitch = (fp.pitch + stick.y * speed * dt).clamp(-1.5, 1.5);
         if seat == Some(Seat::Driver) {
@@ -377,21 +659,39 @@ fn walk(
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
     body: MoveAndSlide,
+    life: Query<&Life, With<LocalPlayer>>,
     mut players: Query<&mut FirstPerson>,
 ) {
     if seat.0.is_some() || !net.phase().in_game() || time.delta_secs() == 0.0 {
         return;
     }
     let mut stick: Vec2 = gamepads.iter().map(|g| deadzone(g.left_stick())).sum();
-    if !playing(&net, &menu) {
+    let down = life.single().is_ok_and(|l| l.down);
+    if !playing(&net, &menu) || down {
         stick = Vec2::ZERO;
     }
-    let sprint = axis(&gamepads, GamepadButton::RightTrigger2);
-    let speed = WALK_SPEED + (SPRINT_SPEED - WALK_SPEED) * sprint;
-    let shape = Collider::capsule(RADIUS, TALL - 2.0 * RADIUS);
-    let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car]);
-    let middle = Vec3::Y * TALL / 2.0;
+    let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car, Layer::Fence]);
     for mut fp in &mut players {
+        // Running ends when the stick is let go, or with a shot.
+        let shooting = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3 || fp.zoom > 0.3;
+        if stick.y < 0.3 || shooting {
+            fp.running = false;
+        }
+        let speed = match () {
+            _ if fp.running => SPRINT_SPEED,
+            _ if fp.crouched => CROUCH_SPEED,
+            _ => WALK_SPEED * (1.0 - 0.45 * fp.zoom),
+        };
+        let tall = if fp.crouched || down { LOW } else { TALL };
+        let shape = Collider::capsule(RADIUS, tall - 2.0 * RADIUS);
+        let middle = Vec3::Y * tall / 2.0;
+        let eyes = match () {
+            _ if down => LYING_EYES,
+            _ if fp.crouched => LOW_EYES,
+            _ => EYE_HEIGHT,
+        };
+        fp.eyes += (eyes - fp.eyes) * (1.0 - (-12.0 * time.delta_secs()).exp());
+        let was_grounded = std::mem::replace(&mut fp.grounded, false);
         let turn = Quat::from_rotation_y(fp.yaw);
         let step = (turn * Vec3::new(stick.x, 0.0, -stick.y)).clamp_length_max(1.0) * speed;
         fp.falling = (fp.falling - tsb_sim::GRAVITY * time.delta_secs()).max(-40.0);
@@ -407,9 +707,14 @@ fn walk(
         );
         let mut feet = moved.position - middle;
         // Stay on the ground when walking downhill, and do not slide on slopes.
-        let below = body
-            .spatial_query
-            .cast_ray(feet + Vec3::Y, Dir3::NEG_Y, 1.45, true, &filter);
+        let below = body.spatial_query.cast_ray(
+            feet + Vec3::Y,
+            Dir3::NEG_Y,
+            // Down to where it lands, not down a step it jumped off.
+            if was_grounded { 1.45 } else { 1.05 },
+            true,
+            &filter,
+        );
         if let Some(hit) = below
             && fp.falling <= 0.0
             && hit.normal.y > 0.6
@@ -427,9 +732,13 @@ fn walk(
                 }
             }
             fp.falling = 0.0;
+            fp.grounded = true;
         }
         if feet.y < -40.0 {
-            feet = start_position(0) + Vec3::Y;
+            feet = depot::start(0) + Vec3::Y;
+        }
+        if fp.grounded {
+            fp.walked += (feet - fp.feet).with_y(0.0).length();
         }
         fp.feet = feet;
     }
@@ -440,6 +749,7 @@ fn place_camera(
     seat: Res<MySeat>,
     options: Res<Options>,
     shake: Res<Shake>,
+    arms: Res<Arms>,
     space: SpatialQuery,
     cars: Query<(&Transform, &Wheels), With<Car>>,
     mut players: Query<(&mut FirstPerson, &mut Transform, &mut Projection), Without<Car>>,
@@ -454,7 +764,12 @@ fn place_camera(
     match car {
         None => {
             camera.rotation = look;
-            camera.translation = fp.feet + Vec3::Y * EYE_HEIGHT;
+            camera.translation = fp.feet + Vec3::Y * fp.eyes;
+            let aimed = match arms.held {
+                Gun::Rifle => SCOPE_FOV,
+                _ => AIMED_FOV,
+            };
+            fov = FOV.lerp(aimed, fp.zoom);
         }
         Some(((_, _, Seat::Gunner), (car, _))) => {
             // The gun keeps pointing the same way however the car turns and

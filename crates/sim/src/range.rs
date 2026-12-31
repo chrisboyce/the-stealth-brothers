@@ -1,7 +1,10 @@
 //! Practice targets and the car's gun. Whoever shoots decides what was hit;
 //! the host keeps count of which targets are down.
 
+use crate::depot::Kind;
+use crate::fight::{Act, Gun};
 use crate::fleet::{Car, MySeat, Seat};
+use crate::guards::{Guard, Mood};
 use crate::{Layer, course};
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -37,17 +40,19 @@ struct DownSince([f32; 32]);
 #[derive(Resource)]
 pub struct TargetPlaces(pub Vec<Transform>);
 
-/// The local player pulls the trigger of the car's gun.
+/// The local player fires a gun.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Fired {
-    /// Whether a target was in the way, and where the shot ended.
+    /// Whether something that counts was in the way, and where it ended.
     pub hit: bool,
     pub to: Vec3,
+    pub gun: Gun,
 }
 
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug)]
-struct MyShot {
-    to: Vec3,
+pub(crate) struct MyShot {
+    pub to: Vec3,
+    pub gun: Gun,
 }
 
 /// Another player's shot, to draw it.
@@ -55,11 +60,20 @@ struct MyShot {
 pub struct ShotSeen {
     pub by: u8,
     pub to: Vec3,
+    pub gun: Gun,
 }
 
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug)]
 struct Knock {
     target: u8,
+}
+
+/// What a shot can hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Struck {
+    Target(usize),
+    Guard { id: u8, head: bool },
+    Tank(u8),
 }
 
 /// Whether the trigger is held.
@@ -117,19 +131,30 @@ pub struct Aim<'w, 's> {
     space: SpatialQuery<'w, 's>,
     places: Res<'w, TargetPlaces>,
     down: Query<'w, 's, &'static Targets>,
+    parts: Query<'w, 's, &'static Kind>,
+    guards: Query<'w, 's, (&'static Guard, &'static Transform)>,
 }
 
 impl Aim<'_, '_> {
-    /// Where it ends, and the target in the way.
-    pub fn trace(&self, from: Vec3, towards: Dir3, own_car: Entity) -> (Vec3, Option<usize>) {
+    /// Where it ends, and what is in the way.
+    pub fn trace(
+        &self,
+        from: Vec3,
+        towards: Dir3,
+        own_car: Option<Entity>,
+    ) -> (Vec3, Option<Struck>) {
         let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car])
-            .with_excluded_entities([own_car]);
-        let wall = self
-            .space
-            .cast_ray(from, towards, RANGE, true, &filter)
-            .map_or(RANGE, |hit| hit.distance);
+            .with_excluded_entities(own_car);
+        let wall = self.space.cast_ray(from, towards, RANGE, true, &filter);
+        let tank = wall
+            .and_then(|hit| self.parts.get(hit.entity).ok())
+            .and_then(|kind| match kind {
+                Kind::Tank(i) => Some(Struck::Tank(*i)),
+                _ => None,
+            });
+        let wall = wall.map_or(RANGE, |hit| hit.distance);
         let down = self.down.single().copied().unwrap_or_default();
-        let mut best = (wall, None);
+        let mut best = (wall, tank);
         for (i, place) in self.places.0.iter().enumerate() {
             if down.is_down(i) {
                 continue;
@@ -143,11 +168,37 @@ impl Aim<'_, '_> {
             let distance = (middle - from).dot(*facing) / slope;
             let miss = (from + towards * distance).distance(middle);
             if distance > 0.0 && distance < best.0 && miss < BOARD_RADIUS {
-                best = (distance, Some(i));
+                best = (distance, Some(Struck::Target(i)));
+            }
+        }
+        for (guard, at) in &self.guards {
+            if guard.mood == Mood::Dead {
+                continue;
+            }
+            if let Some((distance, head)) = hits_person(from, towards, at.translation)
+                && distance < best.0
+            {
+                best = (distance, Some(Struck::Guard { id: guard.id, head }));
             }
         }
         (from + towards * best.0, best.1)
     }
+}
+
+/// How far away a shot hits somebody standing there, and whether in the head.
+fn hits_person(from: Vec3, towards: Dir3, feet: Vec3) -> Option<(f32, bool)> {
+    let head = feet + Vec3::Y * 1.62 - from;
+    let along = head.dot(*towards);
+    if along > 0.0 && (head - towards * along).length() < 0.19 {
+        return Some((along, true));
+    }
+    // The body, as an upright cylinder.
+    let (flat, way) = ((feet - from).xz(), towards.xz());
+    let long = way.length_squared().max(1e-6);
+    let along = flat.dot(way) / long;
+    let height = from.y + towards.y * along - feet.y;
+    let beside = (flat - way * along).length() < 0.32;
+    (along > 0.0 && beside && (0.0..1.5).contains(&height)).then_some((along, false))
 }
 
 fn shoot(
@@ -160,6 +211,7 @@ fn shoot(
     mut fired: MessageWriter<Fired>,
     mut shots: MessageWriter<MyShot>,
     mut knocks: MessageWriter<Knock>,
+    mut acts: MessageWriter<Act>,
 ) {
     *wait = (*wait - time.delta_secs()).max(0.0);
     let Some((entity, car, seat)) = seat.0 else {
@@ -172,14 +224,21 @@ fn shoot(
     *wait += 1.0 / SHOTS_PER_SECOND;
     let look = Quat::from_euler(EulerRot::YXZ, view.0.yaw, view.0.pitch, 0.0);
     let towards = Dir3::new(look * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
-    let (to, target) = aim.trace(view.0.position, towards, entity);
+    let (to, struck) = aim.trace(view.0.position, towards, Some(entity));
     fired.write(Fired {
-        hit: target.is_some(),
+        hit: struck.is_some(),
         to,
+        gun: Gun::Car,
     });
-    shots.write(MyShot { to });
-    if let Some(i) = target {
-        knocks.write(Knock { target: i as u8 });
+    shots.write(MyShot { to, gun: Gun::Car });
+    match struck {
+        Some(Struck::Target(i)) => {
+            knocks.write(Knock { target: i as u8 });
+        }
+        Some(struck) => {
+            acts.write_batch(struck.act(Gun::Car));
+        }
+        None => {}
     }
 }
 
@@ -222,6 +281,7 @@ fn pass_on_shots(
                 message: ShotSeen {
                     by,
                     to: shot.message.to,
+                    gun: shot.message.gun,
                 },
             });
         }
