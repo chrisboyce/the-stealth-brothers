@@ -142,9 +142,9 @@ impl Moving for CarView {
 
 /// The newest [`CarView`] of a car. `driver` says whose clock `time_ms` is.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-struct CarNews {
+pub(crate) struct CarNews {
     driver: Option<u8>,
-    time_ms: u32,
+    pub(crate) time_ms: u32,
     view: CarView,
 }
 
@@ -750,7 +750,8 @@ fn tell_news(
     let host = net.phase() == Phase::Hosting;
     for (car, _, at, velocity, spin, wheels, effort, knocks) in &cars {
         // Free relays do not like much traffic, and most cars just stand there.
-        let rests = car.driver.is_none() && velocity.length() < 0.05 && spin.length() < 0.05;
+        // On its springs it always has one step's worth of falling left, 0.1 m/s.
+        let rests = car.driver.is_none() && velocity.length() < 0.15 && spin.length() < 0.05;
         let last = told.entry(car.id).or_default();
         if rests && now.saturating_sub(*last) < RESTING {
             continue;

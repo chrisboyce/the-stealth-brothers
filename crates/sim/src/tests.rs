@@ -886,3 +886,20 @@ fn the_guest_can_ram_the_gate() {
         })
     });
 }
+
+#[test]
+fn parked_cars_cause_little_traffic() {
+    let mut two = Two::new(3);
+    for _ in 0..120 {
+        two.step();
+    }
+    let mut told = std::collections::HashSet::new();
+    for _ in 0..60 {
+        two.step();
+        let world = two.app(0).world_mut();
+        let mut cars = world.query::<(&Car, &fleet::CarNews)>();
+        told.extend(cars.iter(world).map(|c| (c.0.id, c.1.time_ms)));
+    }
+    println!("{} updates in a second", told.len());
+    assert!((30..=65).contains(&told.len()), "{}", told.len());
+}
