@@ -19,7 +19,9 @@ use tsb_net::{
 };
 
 /// How quickly a car that was pushed off its place returns there.
-const RETURN: f32 = 5.0;
+const RETURN: f32 = 2.5;
+/// A change of speed in one physics step that counts as a crash.
+const KNOCK: f32 = 2.2;
 /// Further off than this, it is put in its place at once.
 const LOST: f32 = 9.0;
 
@@ -74,6 +76,17 @@ pub struct CarView {
     pub steer: f32,
     pub gas: f32,
     pub slip: f32,
+    pub knocks: Knocks,
+}
+
+/// Crashes and hard landings, as counted by the device that moves the car.
+/// Others cannot tell them from a bad connection by looking.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Knocks {
+    /// Wraps around.
+    pub count: u8,
+    /// The sudden change of speed in the last one, in metres per second.
+    pub strength: f32,
 }
 
 impl CarView {
@@ -82,7 +95,7 @@ impl CarView {
             && self.rotation.is_normalized()
             && self.velocity.is_finite()
             && self.spin.is_finite()
-            && (self.steer + self.gas + self.slip).is_finite()
+            && (self.steer + self.gas + self.slip + self.knocks.strength).is_finite()
     }
 }
 
@@ -116,6 +129,7 @@ impl Moving for CarView {
             steer: self.steer.lerp(to.steer, t),
             gas: self.gas.lerp(to.gas, t),
             slip: self.slip.lerp(to.slip, t),
+            knocks: if t < 1.0 { self.knocks } else { to.knocks },
         }
     }
 }
@@ -186,6 +200,8 @@ pub struct Mine;
 struct Follows {
     /// Where the news puts it now, and the velocities that led there.
     target: Option<CarView>,
+    /// Speed in the last step, while this device moves the car.
+    was: Option<Vec3>,
     moved: Vec3,
     turned: Vec3,
 }
@@ -373,6 +389,7 @@ fn build_bodies(mut commands: Commands, new: Query<(Entity, &CarNews), Added<Car
             Motion::<CarView>::default(),
             Follows::default(),
             Effort::default(),
+            Knocks::default(),
             Visibility::default(),
         ));
     }
@@ -423,10 +440,10 @@ fn share_out(
 
 fn hear_news(
     time: Res<Time<Virtual>>,
-    mut cars: Query<(&Car, Ref<CarNews>, &mut Motion<CarView>, &mut Effort), Without<Mine>>,
+    mut cars: Query<(&Car, Ref<CarNews>, &mut Motion<CarView>), Without<Mine>>,
     mut from: Local<bevy::platform::collections::HashMap<u8, Option<u8>>>,
 ) {
-    for (car, news, mut motion, mut effort) in &mut cars {
+    for (car, news, mut motion) in &mut cars {
         // News from before the driver changed runs on another clock.
         if news.time_ms == 0 || news.driver != car.driver {
             continue;
@@ -437,10 +454,6 @@ fn hear_news(
             continue;
         }
         motion.push(news.time_ms, time.elapsed_secs_f64(), news.view);
-        *effort = Effort {
-            gas: news.view.gas,
-            slip: news.view.slip,
-        };
     }
 }
 
@@ -479,13 +492,33 @@ fn drive_mine(
         &mut AngularVelocity,
         &mut Wheels,
         &mut Effort,
-        &Follows,
+        &mut Knocks,
+        &mut Follows,
     )>,
 ) {
-    for (entity, at, turn, mut velocity, mut spin, mut wheels, mut effort, follows) in &mut cars {
+    for (
+        entity,
+        at,
+        turn,
+        mut velocity,
+        mut spin,
+        mut wheels,
+        mut effort,
+        mut knocks,
+        mut follows,
+    ) in &mut cars
+    {
         // Another device moves it, and has said so.
         if follows.target.is_some() {
             continue;
+        }
+        if let Some(was) = follows.was.replace(velocity.0)
+            && was.distance(velocity.0) > KNOCK
+        {
+            *knocks = Knocks {
+                count: knocks.count.wrapping_add(1),
+                strength: was.distance(velocity.0),
+            };
         }
         let driver = (seat.drives() == Some(entity)).then_some(input.0);
         car::drive(
@@ -535,10 +568,26 @@ fn help_up(
 
 fn roll_others(
     space: SpatialQuery,
-    mut cars: Query<(Entity, &Position, &Rotation, &Follows, &mut Wheels), Without<Mine>>,
+    mut cars: Query<
+        (
+            Entity,
+            &Position,
+            &Rotation,
+            &Follows,
+            &mut Wheels,
+            &mut Effort,
+            &mut Knocks,
+        ),
+        Without<Mine>,
+    >,
 ) {
-    for (entity, at, turn, follows, mut wheels) in &mut cars {
+    for (entity, at, turn, follows, mut wheels, mut effort, mut knocks) in &mut cars {
         if let Some(view) = follows.target {
+            *effort = Effort {
+                gas: view.gas,
+                slip: view.slip,
+            };
+            knocks.set_if_neq(view.knocks);
             car::follow_ground(&space, entity, at.0, turn.0, &mut wheels);
             wheels.steer = view.steer;
             wheels.slip = view.slip;
@@ -596,7 +645,15 @@ fn follow_news(
         // Whatever speed it has beyond what the news asked for came from a crash.
         let settle =
             |extra: Vec3, off: Vec3| extra - (off * RETURN * RETURN + extra * 2.0 * RETURN) * dt;
-        let moved = (next.position - now.position) / dt;
+        let mut moved = (next.position - now.position) / dt;
+        // News that arrives late can correct what was guessed meanwhile. Leave
+        // that to the spring, and keep the speed that the car really had, as far
+        // as the playback is not slowed down.
+        let known = (now.velocity + next.velocity) / 2.0;
+        let played = (moved.dot(known) / known.length_squared().max(0.01)).clamp(0.0, 1.3);
+        if (moved - known * played).length() * dt > 0.03 {
+            moved = known * played;
+        }
         let turned = shortest(next.rotation * now.rotation.inverse()) / dt;
         velocity.0 = moved + settle(velocity.0 - follows.moved, off);
         spin.0 = turned + settle(spin.0 - follows.turned, twist);
@@ -618,6 +675,7 @@ fn tell_news(
             &AngularVelocity,
             &Wheels,
             &Effort,
+            &Knocks,
         ),
         With<Mine>,
     >,
@@ -630,7 +688,7 @@ fn tell_news(
     }
     let now = time.elapsed();
     let host = net.phase() == Phase::Hosting;
-    for (car, _, at, velocity, spin, wheels, effort) in &cars {
+    for (car, _, at, velocity, spin, wheels, effort, knocks) in &cars {
         let news = CarNews {
             driver: car.driver,
             // Never 0, which is a car nobody has spoken about yet.
@@ -644,6 +702,7 @@ fn tell_news(
                 steer: wheels.steer,
                 gas: effort.gas,
                 slip: effort.slip,
+                knocks: *knocks,
             },
         };
         // Any even spread will do, as long as it differs from one to the next.

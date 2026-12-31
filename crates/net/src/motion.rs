@@ -5,15 +5,30 @@
 use bevy::prelude::*;
 use std::collections::VecDeque;
 
-/// How far in the past to draw, on top of the network's own delay. Covers one
-/// lost state plus the jitter.
+/// How far in the past to draw, on top of the network's quickest trips. Covers
+/// one lost state plus some jitter. When states come later than that, the delay
+/// grows to fit, and shrinks slowly once they are on time again.
 const DELAY: f64 = 0.1;
+const MAX_DELAY: f64 = 0.4;
+/// How much later than the latest recent state to stay.
+const SPARE: f64 = 0.08;
+/// Seconds of delay given back in a second.
+const SHRINK: f64 = 0.02;
 /// Keep moving this long past the newest state before standing still.
 const MAX_EXTRAPOLATION: f64 = 0.1;
+/// Slow down when the end of what is known is closer than this, so that
+/// running out is a soft stop.
+const ROOM: f64 = 0.15;
+/// How quickly the playback speed changes, in seconds: normally, and when
+/// running out.
+const EASE: f64 = 0.25;
+const EASE_OUT: f64 = 0.06;
 /// Correct the playback clock by running it at most this much faster or slower.
-const MAX_SLEW: f64 = 0.2;
+const MAX_SLEW: f64 = 0.1;
+/// How much of the error to correct in a second.
+const STEER: f64 = 0.25;
 /// Set the playback clock at once when it is further off than this.
-const RESYNC: f64 = 0.3;
+const RESYNC: f64 = 0.8;
 /// A jump longer than this, plus what this speed covers in the time that
 /// passed, is a teleport and not movement.
 const TELEPORT: f32 = 5.0;
@@ -58,6 +73,9 @@ pub struct Motion<T: Moving = View> {
     states: VecDeque<(f64, f64, T)>,
     /// When it was last drawn, and the sender's time drawn then.
     playing: Option<(f64, f64)>,
+    /// Seconds played in a second.
+    rate: f64,
+    delay: f64,
 }
 
 impl<T: Moving> Default for Motion<T> {
@@ -65,6 +83,8 @@ impl<T: Moving> Default for Motion<T> {
         Self {
             states: VecDeque::new(),
             playing: None,
+            rate: 1.0,
+            delay: DELAY,
         }
     }
 }
@@ -94,16 +114,34 @@ impl<T: Moving> Motion<T> {
             .iter()
             .map(|(sent, arrived, _)| arrived - sent)
             .reduce(f64::min)?;
-        let target = now - offset - DELAY;
-        // The estimate jumps a little as trips get quicker or slower. Steer
-        // towards it, so that nobody is seen to skip or step back.
+        let passed = self.playing.map_or(0.0, |(then, _)| now - then);
+        let latest = self
+            .states
+            .iter()
+            .map(|(sent, arrived, _)| arrived - sent - offset)
+            .fold(0.0, f64::max);
+        self.delay = (latest + SPARE)
+            .clamp(DELAY, MAX_DELAY)
+            .max(self.delay - SHRINK * passed);
+        let target = now - offset - self.delay;
+        let end = self.states.back()?.0 + MAX_EXTRAPOLATION;
+        // The target jumps when trips get quicker or slower. Steer towards it,
+        // so that nobody is seen to skip or step back.
         let time = match self.playing {
-            Some((then, time)) if (target - time - (now - then)).abs() < RESYNC => {
-                let error = target - time - (now - then);
-                time + (now - then) * (1.0 + error.clamp(-MAX_SLEW, MAX_SLEW))
+            Some((_, time)) if (target - time - passed).abs() < RESYNC => {
+                let error = target - time - passed;
+                let room = ((end - time) / ROOM).clamp(0.0, 1.0);
+                let wish = (1.0 + (error * STEER).clamp(-MAX_SLEW, MAX_SLEW)) * room;
+                let ease = if room < 1.0 { EASE_OUT } else { EASE };
+                self.rate += (wish - self.rate) * (1.0 - (-passed / ease).exp());
+                time + passed * self.rate
             }
-            _ => target,
-        };
+            _ => {
+                self.rate = 1.0;
+                target
+            }
+        }
+        .min(end);
         self.playing = Some((now, time));
 
         let after = self.states.partition_point(|(sent, ..)| *sent <= time);
@@ -112,7 +150,6 @@ impl<T: Moving> Motion<T> {
             (i, len) if i == len => (&self.states[len - 2], &self.states[len - 1]),
             (i, _) => (&self.states[i - 1], &self.states[i]),
         };
-        let time = time.min(to.0 + MAX_EXTRAPOLATION);
         let seconds = to.0 - from.0;
         let t = ((time - from.0) / seconds) as f32;
         Some(from.2.blend(&to.2, t, seconds as f32))

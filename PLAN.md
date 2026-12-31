@@ -2,7 +2,7 @@
 
 A co-op vehicle FPS for Steam Deck.
 
-Handoff for the Claude Code session. Work through the milestones in order. Do not start gameplay until M1, M2 and M3 pass on real hardware.
+Handoff for the Claude Code session. Work through the milestones in order. Do not start gameplay until M1, M2 and M3 pass on real hardware. One exception (Chris, 2026-12-30): the M2 game between the two real homes may come later. The hotspot and relay checks still come first.
 
 **Names:** show "The Stealth Brothers" to players (window title, menus, Steam shortcut). Use `tsb` for paths, crates, binaries and the network protocol. The repo is `the-stealth-brothers`.
 
@@ -302,8 +302,8 @@ Built on 2026-12-29. Automated tests cover joining a game in progress, leaving a
 - [x] The Join button appears within 10 seconds of the other player starting (Chris, 2026-12-30, same Wi-Fi: 3 seconds by the log, and it stays put)
 - [ ] A device that is not in `peers.toml` is refused. Measured only, Chris has not checked it. Tried on 2026-12-30 against a headless player on the Deck: the stranger saw nothing to join in 40 seconds, while a known device got in within 2.
 - [x] Works on the same Wi-Fi (Chris, 2026-12-30: direct, ping 18 ms median)
-- [ ] Works with the Deck on a phone hotspot and the other player on home internet. Chris, 2026-12-30: joined with no trouble and movement looked OK, but it was relayed (ping about 250 ms median, spikes of several seconds) and the connection dropped after about a minute, half a minute before the Deck changed networks. The home line was losing about 1 in 4 packets that day beyond the router. Repeat for 15 minutes on a good line.
-- [ ] **[2 Decks]** Works between the two real homes
+- [ ] Works with the Deck on a phone hotspot and the other player on home internet. Chris, 2026-12-30: joined with no trouble and movement looked OK, but it was relayed (ping about 250 ms median, spikes of several seconds) and the connection dropped after about a minute, half a minute before the Deck changed networks. The home line was losing about 1 in 4 packets that day beyond the router. Repeat for 15 minutes on a good line. Second try (Chris, 2026-12-30): relayed for 5 minutes with no drops, 255 to 320 ms median ping, but the guest's view jittered. Repeat for 15 minutes with the jitter fixed; if it stays relayed and is playable, that run also covers the relay item below.
+- [ ] **[2 Decks]** Works between the two real homes. Does not hold up gameplay (Chris, 2026-12-30): the friend lives far away and gets the second Deck only when they next meet, maybe a month or more off. Until then, one Deck on home Wi-Fi and one on a phone hotspot stands in for it.
 - [ ] Playable for 15 minutes with the relay forced; record the ping. First try (Chris, 2026-12-30): lost the connection about once a minute, ping 58 to 1773 ms median, while the home internet dropped 5 to 29% of packets. With 15-second timeouts, two headless players on the Decks (not a pass, nobody played) lost the connection 3 times in 15 minutes: 5 steady minutes at 200 ms, later minutes with up to 4 s median ping. The same pair on direct Wi-Fi held 6 ms with no loss for 3 minutes. Repeat on a better internet connection.
 - [x] Sleep and wake the Deck as host and as guest, and it reconnects within 10 seconds (Chris, 2026-12-30: 2 and 5 seconds by the logs)
 - [x] Join a solo game in progress, leave, and rejoin (Chris, 2026-12-30)
@@ -320,11 +320,11 @@ This is the biggest gameplay risk, so prove it before making content.
 How it works:
 
 - A car has a driver's seat and a gunner's seat. The host hands out seats. The driver's device simulates the car; the host simulates empty cars.
-- Everyone else shows a car about 100 ms in the past, blended from the driver's updates. It stays a solid body, pulled to the reported position by a spring, so it gives way when rammed and then settles where its driver says it is.
+- Everyone else shows a car a little in the past, blended from the driver's updates: 100 ms when they arrive evenly, up to 400 ms when a relay delivers them in bursts. It stays a solid body, pulled to the reported position by a spring, so it gives way when rammed and then settles where its driver says it is.
 - The gun is steadied against the world: it does not turn or tilt with the car. Chris likes this; keep it.
 - Keep both views, first-person and chase, on R3 (Chris, 2026-12-30).
 - Driving help ("full" or "a little" in the menu) keeps the car upright and out of spins. A flipped car rights itself after a second.
-- The car changed the protocol to version 2, so both Decks must be updated together.
+- The driver's device counts crashes and tells the others, because a late update looks just like a crash. This made the protocol version 3, so both Decks must be updated together.
 
 Measured on 2026-12-30:
 
@@ -333,6 +333,8 @@ Measured on 2026-12-30:
 - Bots between the two Decks, ramming a standing car with the delay on both sides: the struck car was pushed and both Decks agreed on where it came to rest. Two moving cars have only been rammed in the simulated-network test.
 - Simulated 100 ms, 20 ms jitter and 2% loss, on `fun-time`: the gunner's view shook 2.6 mm (median) and 13.8 mm (99th percentile), against the driver's own 1.7 and 13.0.
 - Drawing the course with `--pictures`: 3.9 to 4.0 ms a frame (median), 5.1 to 6.1 ms (99th percentile) on the Decks. This leaves out the screen, HUD, sound and network.
+
+Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's car jittered, made crash sounds when nothing was hit, and sometimes settled after a crash. Cause: updates came 200 to 400 ms unevenly, and playback only allowed for 100. In a test that imitates that connection, 99% of frames now change the drawn speed by less than about 25 mm a frame (it was 740; the driver's own is 16), and both players hear the same crashes. Not yet confirmed by Chris on the Decks.
 
 ### M4: First real game loop
 One arena, one weapon, one vehicle and one enemy type, playable solo with drop-in join. Include the friendly-fire toggle. Ship it to the friend through the updater, then decide what the game becomes.

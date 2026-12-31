@@ -28,12 +28,19 @@ impl Random {
     }
 }
 
+const HOLD: Duration = Duration::from_millis(300);
+
 /// Carries packets between a session in one app and a session in another.
 pub struct BadLink {
     random: Random,
     pub latency: Duration,
     pub jitter: Duration,
     pub loss: f64,
+    /// About this often everything waits, for up to `HOLD`, and then arrives
+    /// all at once, as on a busy relay.
+    pub hold_every: Option<Duration>,
+    /// When the last wait ends, and when the next one starts.
+    hold: Option<(Instant, Instant)>,
     /// Arrival time, which end it is for, and the packet.
     travelling: Vec<(Instant, usize, RecvPacket)>,
 }
@@ -46,7 +53,21 @@ impl BadLink {
             latency: Duration::from_millis(100),
             jitter: Duration::from_millis(20),
             loss: 0.02,
+            hold_every: None,
+            hold: None,
             travelling: Vec::new(),
+        }
+    }
+
+    /// Like the two Decks on 2026-12-30, one on Wi-Fi and one on a phone's
+    /// hotspot: relayed, ping about 270 ms with peaks of 440 to 590, no loss.
+    pub fn relayed(seed: u64) -> Self {
+        Self {
+            latency: Duration::from_millis(125),
+            jitter: Duration::from_millis(30),
+            loss: 0.0,
+            hold_every: Some(Duration::from_millis(900)),
+            ..Self::new(seed)
         }
     }
 
@@ -65,9 +86,17 @@ impl BadLink {
                     .push((recv_at, 1 - i, RecvPacket { recv_at, payload }));
             }
         }
+        if let Some(every) = self.hold_every
+            && self.hold.is_none_or(|(_, next)| next <= now)
+        {
+            let wait = HOLD.mul_f64(self.random.unit());
+            let next = every.mul_f64(0.5 + self.random.unit());
+            self.hold = Some((now + wait, now + next));
+        }
+        let waiting = self.hold.is_some_and(|(until, _)| now < until);
         for (at, end, packet) in std::mem::take(&mut self.travelling) {
             match &mut ends[end] {
-                Some(session) if at <= now => {
+                Some(session) if at <= now && !waiting => {
                     session.stats.packets_recv += 1;
                     session.recv.push(packet);
                 }

@@ -10,10 +10,13 @@ use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{LocalPlayer, MyView, Player, Shown, View};
 use tsb_sim::car::{RIDE_HEIGHT, WHEEL_RADIUS, WHEELS};
+use tsb_sim::fleet::{Knocks, Mine};
 use tsb_sim::range::ShotSystems;
 use tsb_sim::{Car, Fired, MySeat, Seat, ShotSeen, Wheels, course};
 
 const MAX_PUFFS: usize = 140;
+/// News of a crash between two cars comes back within this many seconds.
+const ECHO: f32 = 1.2;
 const TRACER_SPEED: f32 = 260.0;
 const TRACER_LENGTH: f32 = 5.0;
 
@@ -480,23 +483,31 @@ fn fly(
     }
 }
 
-/// Bumps and crashes, from sudden changes of a car's speed.
+/// Bumps and crashes, as told by the device that moves the car.
 fn feel_impacts(
+    time: Res<Time<Real>>,
     seat: Res<MySeat>,
-    cars: Query<(Entity, &avian3d::prelude::LinearVelocity, &Transform), With<Car>>,
-    mut before: Local<bevy::platform::collections::HashMap<Entity, Vec3>>,
+    cars: Query<(Entity, &Knocks, &Transform, Has<Mine>), With<Car>>,
+    mut before: Local<bevy::platform::collections::HashMap<Entity, u8>>,
+    // When and where a car that this device moves hit something.
+    mut felt: Local<Option<(f32, Vec3)>>,
     mut impacts: MessageWriter<Impact>,
     mut shake: ResMut<Shake>,
     gamepads: Query<Entity, With<Gamepad>>,
     mut rumble: MessageWriter<GamepadRumbleRequest>,
 ) {
     before.retain(|e, _| cars.contains(*e));
-    for (entity, velocity, at) in &cars {
-        let Some(last) = before.insert(entity, velocity.0) else {
+    let now = time.elapsed_secs();
+    for (entity, knocks, at, mine) in &cars {
+        let last = before.insert(entity, knocks.count);
+        if last.is_none_or(|last| last == knocks.count) {
             continue;
-        };
-        let strength = last.distance(velocity.0);
-        if strength < 2.2 {
+        }
+        let strength = knocks.strength;
+        if mine {
+            *felt = Some((now, at.translation));
+        } else if felt.is_some_and(|(t, p)| now - t < ECHO && p.distance(at.translation) < 8.0) {
+            // The other half of a crash that was heard when it happened here.
             continue;
         }
         impacts.write(Impact {

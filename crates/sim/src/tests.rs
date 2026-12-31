@@ -5,7 +5,7 @@ use crate::fleet::{Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
 use crate::*;
 use bevy::time::TimeUpdateStrategy;
 use std::time::{Duration, Instant};
-use tsb_net::testing::Pair;
+use tsb_net::testing::{BadLink, Pair};
 use tsb_net::{MyView, Net, NetCommand, NetPlugin, Options, Phase, View};
 
 struct Game(App);
@@ -304,6 +304,14 @@ impl Two {
         });
     }
 
+    /// Crashes of a car that device `i` knows of.
+    fn knocks(&mut self, i: usize, car: u8) -> u8 {
+        let world = self.app(i).world_mut();
+        let mut cars = world.query::<(&Car, &fleet::Knocks)>();
+        let knocks = cars.iter(world).find(|k| k.0.id == car).unwrap();
+        knocks.1.count
+    }
+
     fn hands(&mut self, i: usize, pedals: Pedals) {
         self.app(i).world_mut().resource_mut::<DriverInput>().0 = pedals;
     }
@@ -593,4 +601,121 @@ fn a_car_goes_over_the_ramps_whoever_drives() {
 #[test]
 fn a_fast_car_with_late_news_goes_over_the_ramps() {
     over_the_ramps(&[0, 1, 0, 1], true, true);
+}
+
+/// What a player sees of a car that the other one drives, when all news goes
+/// through a relay and arrives in bursts.
+#[test]
+fn a_followed_car_is_smooth_through_a_relay() {
+    let mut two = Two::new(5);
+    two.pair.link = BadLink::relayed(5);
+    two.take(0, 0, Seat::Driver);
+    let start = course::track_point(3.2) + Vec3::Y;
+    let ahead = course::track_point(3.3) - course::track_point(3.2);
+    let turn = Transform::default().looking_to(ahead, Vec3::Y).rotation;
+    two.put(0, start, turn);
+    let mut shake = [Vec::new(), Vec::new()];
+    let mut knocks = [0; 2];
+    let mut heard = [0; 2];
+    let mut last: [Option<(Vec3, Vec3, Vec3)>; 2] = [None; 2];
+    for frame in 0..60 * 20 {
+        let (_, at, v) = two.cars(0)[0];
+        two.hands(0, autopilot::follow_track(&at, v));
+        two.step();
+        for d in 0..2 {
+            let dt = two.app(d).world().resource::<Time<Virtual>>().delta_secs();
+            let (_, at, v) = two.cars(d)[0];
+            heard[d] = two.knocks(d, 0);
+            if let Some((p, drawn, was)) = last[d] {
+                let now = (at.translation - p) / dt;
+                if frame > 120 {
+                    shake[d].push((now - drawn).length() / 60.0 * 1000.0);
+                    knocks[d] += u32::from(v.distance(was) > 2.2);
+                }
+                last[d] = Some((at.translation, now, v));
+            } else {
+                last[d] = Some((at.translation, Vec3::ZERO, v));
+            }
+        }
+    }
+    for (d, name) in ["driver", "follower"].into_iter().enumerate() {
+        shake[d].sort_by(f32::total_cmp);
+        let at = |q: f32| shake[d][((shake[d].len() - 1) as f32 * q) as usize];
+        println!(
+            "{name}: {} jumps in speed, {} knocks told; shake {:.1?} mm a frame",
+            knocks[d],
+            heard[d],
+            [0.5, 0.95, 0.99, 1.0].map(at)
+        );
+        // It was 48 jumps, and 740 mm at 99%, before playback fitted itself to
+        // the connection.
+        assert!(knocks[d] <= 5, "{} jumps in speed", knocks[d]);
+        assert!(at(0.99) < 60.0, "{} mm", at(0.99));
+    }
+    assert_eq!(heard[0], heard[1], "crashes that only one of them heard");
+}
+
+/// A crash through a relay. Both hear the same crashes, and nothing twitches.
+#[test]
+fn a_crash_through_a_relay_settles() {
+    for (seed, both_drive) in [(6, true), (7, false)] {
+        let mut two = Two::new(seed);
+        two.pair.link = BadLink::relayed(seed);
+        two.take(0, 0, Seat::Driver);
+        if both_drive {
+            two.take(1, 1, Seat::Driver);
+        }
+        let (north, south) = (Quat::IDENTITY, Quat::from_rotation_y(std::f32::consts::PI));
+        two.put(0, Vec3::new(-10.0, 0.75, 20.0), north);
+        two.put(1, Vec3::new(-9.6, 0.75, -14.0), south);
+        for _ in 0..90 {
+            two.step();
+        }
+        // Metres travelled, for each device and car.
+        let mut way = [[0.0f32; 2]; 2];
+        let mut fastest = [[0.0f32; 2]; 2];
+        let mut last: [Option<Vec<Vec3>>; 2] = [None, None];
+        for frame in 0..60 * 7 {
+            let go = match frame {
+                0..130 => gas(1.0),
+                130..180 => Pedals::default(),
+                _ => Pedals {
+                    handbrake: true,
+                    ..default()
+                },
+            };
+            two.hands(0, go);
+            two.hands(1, go);
+            two.step();
+            for d in 0..2 {
+                let at: Vec<_> = two.cars(d).iter().map(|c| c.1.translation).collect();
+                if let Some(last) = &last[d] {
+                    for i in 0..2 {
+                        let step = at[i].distance(last[i]);
+                        way[d][i] += step;
+                        fastest[d][i] = fastest[d][i].max(step * 60.0);
+                    }
+                }
+                last[d] = Some(at);
+            }
+        }
+        let knocks = [0, 1].map(|d| [0, 1].map(|c| two.knocks(d, c)));
+        let apart = [0, 1].map(|c| {
+            let [a, b] = [0, 1].map(|d| two.cars(d)[c].1.translation);
+            a.distance(b)
+        });
+        println!(
+            "both drive {both_drive}: knocks {knocks:?}, metres travelled {way:.1?}, \
+             fastest {fastest:.0?} m/s, in the end {apart:.2?} m apart"
+        );
+        assert!(knocks[0][0] > 0, "no crash");
+        assert_eq!(knocks[0], knocks[1], "they heard different crashes");
+        for c in 0..2 {
+            assert!(apart[c] < 0.3, "{} m apart in the end", apart[c]);
+            // Pushed away and pulled back is extra way.
+            let extra = (way[0][c] - way[1][c]).abs();
+            assert!(extra < 12.0, "{extra} m of settling");
+            assert!(fastest[0][c].max(fastest[1][c]) < 40.0, "jumped");
+        }
+    }
 }
