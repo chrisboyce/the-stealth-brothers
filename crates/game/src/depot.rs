@@ -4,68 +4,79 @@
 use crate::cars::Shake;
 use crate::model::{self, Part};
 use crate::player::{EYE_HEIGHT, FirstPerson};
-use crate::scene::{Paint, Plants};
+use crate::scene::Paint;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use tsb_net::LocalPlayer;
-use tsb_sim::course::random;
-use tsb_sim::depot::{self, Depot, Kind};
+use tsb_net::{LocalPlayer, Origin};
+use tsb_sim::course::{Plant, random};
+use tsb_sim::depot::{self, Depot, Kind, Of};
 use tsb_sim::fight::{Arms, Gun, Life, Slash};
 use tsb_sim::guards::{Guard, Mood};
-use tsb_sim::{Fired, MySeat};
+use tsb_sim::land::{SECTION, split};
+use tsb_sim::{Fired, Land, MySeat};
+
+/// A depot is drawn when it is this close. The fog hides the rest.
+const SEEN: f32 = 480.0;
+const SEEN_KEEP: f32 = 560.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (setup, make_hands).after(crate::scene::Built))
+    app.add_systems(Startup, (setup, make_hands))
         .add_systems(
             Update,
-            (show_what_stands, dress_guards, pose_guards).chain(),
+            (draw_depots, show_what_stands, dress_guards, pose_guards).chain(),
         )
         .add_systems(Update, move_hands.after(tsb_sim::fight::FightSystems));
 }
 
 /// Shown while this part of the depot stands, or once it is broken.
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 struct Shows {
     kind: Kind,
     broken: bool,
 }
 
-fn setup(
-    mut commands: Commands,
-    paint: Res<Paint>,
-    plants: Res<Plants>,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    let paint = MeshMaterial3d(paint.0.clone());
-    commands.spawn((Mesh3d(meshes.add(ground())), paint.clone(), NotShadowCaster));
+/// All depots look the same.
+#[derive(Resource)]
+struct DepotLook {
+    /// With whether it casts a shadow.
+    always: Vec<(Mesh3d, bool)>,
+    parts: Vec<(Shows, Mesh3d)>,
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    let mut look = DepotLook {
+        always: vec![(Mesh3d(meshes.add(ground())), false)],
+        parts: Vec::new(),
+    };
+    let (mut standing, mut bushes) = (Part::default(), Part::default());
     let bank = depot::bank();
-    commands.spawn((
-        Mesh3d(meshes.add(model::dirt_bank(&bank))),
-        paint.clone(),
-        bank.at,
-    ));
+    standing.add(&model::dirt_bank(&bank), bank.at);
+    let [pine, rock, bush] = [model::pine(), model::rock(), model::bush()];
     for (plant, at) in depot::plants() {
-        plants.spawn(&mut commands, &paint, plant, at);
+        match plant {
+            Plant::Pine => standing.add(&pine, at),
+            Plant::Rock => standing.add(&rock, at),
+            Plant::Bush => bushes.add(&bush, at),
+        };
     }
-    let mut standing = Part::default();
+    look.always
+        .push((Mesh3d(meshes.add(bushes.build())), false));
     for solid in depot::solids() {
         let mut own = Part::default();
         let breaks = matches!(solid.kind, Kind::Gate | Kind::Tank(_) | Kind::Tower);
         let part = if breaks { &mut own } else { &mut standing };
         build(part, solid.kind, solid.at, solid.size);
         if breaks {
-            commands.spawn((
-                Shows {
-                    kind: solid.kind,
-                    broken: false,
-                },
-                Mesh3d(meshes.add(own.build())),
-                paint.clone(),
-            ));
+            let shows = Shows {
+                kind: solid.kind,
+                broken: false,
+            };
+            look.parts.push((shows, Mesh3d(meshes.add(own.build()))));
         }
     }
     trimmings(&mut standing);
-    commands.spawn((Mesh3d(meshes.add(standing.build())), paint.clone()));
+    look.always
+        .push((Mesh3d(meshes.add(standing.build())), true));
 
     let mut ladder = Part::default();
     let foot = depot::place(depot::TOWER, 0.0);
@@ -94,11 +105,8 @@ fn setup(
         );
     }
     let mut spawn = |part: &Part, kind, broken| {
-        commands.spawn((
-            Shows { kind, broken },
-            Mesh3d(meshes.add(part.build())),
-            paint.clone(),
-        ));
+        let mesh = Mesh3d(meshes.add(part.build()));
+        look.parts.push((Shows { kind, broken }, mesh));
     };
     spawn(&ladder, Kind::Tower, false);
 
@@ -139,7 +147,58 @@ fn setup(
         bent.block(STEEL, Vec3::new(3.4, 0.1, 0.1), at);
     }
     spawn(&bent, Kind::Gate, true);
+    commands.insert_resource(look);
 }
+
+fn draw_depots(
+    mut commands: Commands,
+    look: Res<DepotLook>,
+    paint: Res<Paint>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    camera: Query<&Transform, With<Camera3d>>,
+    old: Query<(Entity, &Of), With<Drawn>>,
+    mut seed: Local<u32>,
+) {
+    let Ok(camera) = camera.single() else { return };
+    let at = camera.translation;
+    let new_map = std::mem::replace(&mut *seed, land.seed) != land.seed;
+    let mut there = Vec::new();
+    for (entity, of) in &old {
+        let site = land.site(of.0, &origin);
+        if new_map || site.is_none_or(|s| s.distance(at) > SEEN_KEEP) {
+            commands.entity(entity).despawn();
+        } else {
+            there.push(of.0);
+        }
+    }
+    let along = origin.along(at.x);
+    let (from, _) = split(along - f64::from(SECTION));
+    for k in from..from + 3 {
+        let site = land.site(k, &origin);
+        let Some(site) = site.filter(|s| s.distance(at) < SEEN && !there.contains(&k)) else {
+            continue;
+        };
+        let paint = MeshMaterial3d(paint.0.clone());
+        commands
+            .spawn((Drawn, Of(k), site.transform(), Visibility::default()))
+            .with_children(|c| {
+                for (mesh, shadow) in &look.always {
+                    let mut part = c.spawn((mesh.clone(), paint.clone()));
+                    if !shadow {
+                        part.insert(NotShadowCaster);
+                    }
+                }
+                for (shows, mesh) in &look.parts {
+                    c.spawn((*shows, Of(k), mesh.clone(), paint.clone()));
+                }
+            });
+    }
+}
+
+/// The root of a drawn depot.
+#[derive(Component)]
+struct Drawn;
 
 const DARK: &str = "2f3436";
 const STEEL: &str = "7b827f";
@@ -218,7 +277,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
 fn trimmings(p: &mut Part) {
     for i in -20..80 {
         let at = Vec2::new(i as f32 * 6.0 + 60.0, 74.0);
-        if !(-50.0..262.0).contains(&at.x) {
+        if !(-56.0..264.0).contains(&at.x) {
             continue;
         }
         let ends = [-1.3, 1.3].map(|d| depot::on_ground(at + Vec2::X * d));
@@ -242,7 +301,7 @@ fn ground() -> Mesh {
     let mut p = Part::default();
     for (i, corners) in depot::triangles().into_iter().enumerate() {
         let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
-        let at = depot::on_plan(middle);
+        let at = Vec2::new(middle.x, -middle.z);
         let pick = |colours: [&str; 3]| {
             let r = random(i as i32, 0, 56);
             model::paint(colours[(r * 3.0) as usize % 3])
@@ -269,9 +328,10 @@ fn ground() -> Mesh {
     p.build()
 }
 
-fn show_what_stands(depot: Query<&Depot>, mut parts: Query<(&Shows, &mut Visibility)>) {
-    let depot = depot.single().copied().unwrap_or_default();
-    for (shows, mut visible) in &mut parts {
+fn show_what_stands(depots: Query<&Depot>, mut parts: Query<(&Shows, &Of, &mut Visibility)>) {
+    for (shows, of, mut visible) in &mut parts {
+        let depot = depots.iter().find(|d| d.section == of.0);
+        let depot = depot.copied().unwrap_or_default();
         visible.set_if_neq(if depot.stands(shows.kind) != shows.broken {
             Visibility::Inherited
         } else {

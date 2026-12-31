@@ -28,6 +28,18 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// Another model, somewhere on this one.
+    pub fn add(&mut self, other: &Part, at: Transform) -> &mut Self {
+        let points = other.points.iter().map(|p| at * Vec3::from(*p));
+        self.points.extend(points.map(|p| p.to_array()));
+        self.colours.extend(&other.colours);
+        self
+    }
+
     pub fn triangle(&mut self, colour: Color, corners: [Vec3; 3]) -> &mut Self {
         self.points.extend(corners.map(|c| c.to_array()));
         self.colours.extend([colour.to_linear().to_f32_array(); 3]);
@@ -521,7 +533,7 @@ pub fn target() -> Mesh {
     p.build()
 }
 
-pub fn pine() -> Mesh {
+pub fn pine() -> Part {
     let mut p = Part::default();
     p.cone("6b4d36", 0.2, 0.15, 1.6, 5, at(0.0, 0.7, 0.0));
     for (i, (r, h, y)) in [
@@ -537,10 +549,10 @@ pub fn pine() -> Mesh {
         let turn = Quat::from_euler(EulerRot::YXZ, i as f32 * 0.7, 0.04, 0.0);
         p.cone(colour, r, 0.03, h, 7, at(0.0, y, 0.0).with_rotation(turn));
     }
-    p.build()
+    p
 }
 
-pub fn rock() -> Mesh {
+pub fn rock() -> Part {
     let mut p = Part::default();
     p.lump(
         "8c877a",
@@ -548,10 +560,10 @@ pub fn rock() -> Mesh {
         1,
     );
     p.lump("7d786c", at(0.8, 0.15, 0.4).with_scale(Vec3::splat(0.5)), 2);
-    p.build()
+    p
 }
 
-pub fn bush() -> Mesh {
+pub fn bush() -> Part {
     let mut p = Part::default();
     p.lump(
         "5f7a45",
@@ -563,7 +575,7 @@ pub fn bush() -> Mesh {
         at(0.45, 0.22, 0.2).with_scale(Vec3::splat(0.34)),
         4,
     );
-    p.build()
+    p
 }
 
 pub fn ramp(ramp: &course::Ramp) -> Mesh {
@@ -581,14 +593,14 @@ pub fn ramp(ramp: &course::Ramp) -> Mesh {
 }
 
 /// The same shape as a ramp, but of earth.
-pub fn dirt_bank(ramp: &course::Ramp) -> Mesh {
+pub fn dirt_bank(ramp: &course::Ramp) -> Part {
     let mut p = Part::default();
     let [a, b, c, d, e, f] = ramp.points();
     p.face("b08d5b", &[a, b, d, c]);
     p.face("8f7146", &[c, d, f, e]);
     p.face("997a4c", &[a, c, e]);
     p.face("997a4c", &[b, f, d]);
-    p.build()
+    p
 }
 
 /// The ground, coloured by what is there: track, yard, grass or rim.

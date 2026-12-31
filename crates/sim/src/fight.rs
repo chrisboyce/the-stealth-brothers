@@ -4,15 +4,15 @@
 
 use crate::autopilot;
 use crate::car::Wheels;
-use crate::depot::{self, Alarm, Depot, GateGone, TANK_RADIUS, TANKS};
-use crate::fleet::{AutoPilot, Car, Knocks, Mine, MySeat, ParkAgain, Seat};
+use crate::depot::{self, Alarm, Depot, GateGone, Site, TANK_RADIUS, TANKS};
+use crate::fleet::{AutoPilot, Car, Home, Knocks, Mine, MySeat, ParkAgain, Seat};
 use crate::guards::{Guard, Mood};
 use crate::range::{Aim, Fired, MyShot, Struck, Trigger};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
-use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, Senders, Shown};
+use tsb_net::{Far, LocalPlayer, MyView, Net, Origin, Phase, Player, Senders, Shown};
 
 /// Reach of the knife, and of hands.
 pub const KNIFE: f32 = 2.1;
@@ -171,7 +171,8 @@ impl Arms {
     }
 }
 
-/// What a player does to the world. The host makes it so.
+/// What a player does to the world. The host makes it so. `base` is
+/// [`Depot::slot`].
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     HitGuard {
@@ -181,14 +182,22 @@ pub enum Act {
         quiet: bool,
     },
     HitTank {
+        base: u8,
         tank: u8,
         harm: u8,
     },
-    SmashGate,
-    CutAlarm,
-    OpenStash(u8),
+    SmashGate {
+        base: u8,
+    },
+    CutAlarm {
+        base: u8,
+    },
+    OpenStash {
+        base: u8,
+        stash: u8,
+    },
     Revive(u8),
-    /// Start the base again. Only the host may.
+    /// Start the base here again. Only the host may.
     Restart,
 }
 
@@ -199,7 +208,7 @@ pub struct Slash;
 /// Something blew up.
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct Boom {
-    pub at: Vec3,
+    pub at: Far,
 }
 
 /// On every player: how they are. The host decides.
@@ -265,13 +274,12 @@ pub(crate) struct Hurt {
     pub from: Vec3,
 }
 
-/// Everything on the host that does not need sending.
-#[derive(Resource, Default)]
+/// On the host, on a [`Depot`]: everything that does not need sending.
+#[derive(Component, Default)]
 pub(crate) struct Raid {
     tanks: [f32; 2],
     /// Seconds until each tank goes up.
     fuses: [Option<f32>; 2],
-    lost_for: f32,
     truck: Truck,
 }
 
@@ -289,8 +297,8 @@ enum Truck {
 /// The truck's guards get in, or out. On the host.
 #[derive(Message, Clone, Copy, Debug)]
 pub(crate) enum Help {
-    GetsIn(Entity),
-    GetsOut { hurt: f32 },
+    GetsIn { base: Entity, truck: Entity },
+    GetsOut { base: Entity, hurt: f32 },
 }
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -306,13 +314,12 @@ pub fn plugin(app: &mut App) {
         .add_message::<Help>()
         .add_message::<StartAgain>()
         .init_resource::<Arms>()
-        .init_resource::<Raid>()
         .add_systems(
             Update,
             (
                 (shoot, stab, crash).run_if(|net: Res<Net>| net.phase().in_game()),
                 feel_booms,
-                (give_life, hear_acts, burn, live, call_truck, start_again)
+                (give_life, hear_acts, burn, live, start_again, call_truck)
                     .chain()
                     .run_if(|net: Res<Net>| net.phase() == Phase::Hosting),
             )
@@ -331,6 +338,7 @@ fn shoot(
     trigger: Res<Trigger>,
     seat: Res<MySeat>,
     view: Res<MyView>,
+    origin: Res<Origin>,
     me: Query<Option<&Life>, With<LocalPlayer>>,
     aim: Aim,
     mut arms: ResMut<Arms>,
@@ -386,7 +394,10 @@ fn shoot(
             to,
             gun,
         });
-        shots.write(MyShot { to, gun });
+        shots.write(MyShot {
+            to: origin.tell(to),
+            gun,
+        });
         if let Some(act) = struck.and_then(|s| s.act(gun)) {
             acts.write(act);
         }
@@ -408,7 +419,8 @@ impl Struck {
                 harm: gun.harm(head),
                 quiet: gun == Gun::Rifle,
             }),
-            Struck::Tank(tank) => Some(Act::HitTank {
+            Struck::Tank { base, tank } => Some(Act::HitTank {
+                base,
                 tank,
                 harm: match gun {
                     Gun::Auto | Gun::Pistol => 9,
@@ -467,19 +479,16 @@ fn stab(
 fn crash(
     time: Res<Time>,
     seat: Res<MySeat>,
-    depot: Query<&Depot>,
+    mut depots: Query<(&Depot, &Site, &mut GateGone)>,
     cars: Query<(&Transform, &LinearVelocity), With<Car>>,
     guards: Query<(&Guard, &Transform), Without<Car>>,
-    mut gone: ResMut<GateGone>,
     mut acts: MessageWriter<Act>,
     mut told: Local<[f32; 2]>,
 ) {
     for t in &mut *told {
         *t -= time.delta_secs();
     }
-    let (Some((at, velocity)), Ok(depot)) =
-        (seat.drives().and_then(|c| cars.get(c).ok()), depot.single())
-    else {
+    let Some((at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) else {
         return;
     };
     let speed = velocity.length();
@@ -498,11 +507,13 @@ fn crash(
         }
     }
     let nose = at.translation + velocity.0.normalize_or_zero() * (2.4 + speed * 0.1);
-    if !depot::is_here(nose) {
+    let here = depots.iter_mut().find(|d| d.1.distance(nose) < 1.0);
+    let Some((depot, site, mut gone)) = here else {
         return;
-    }
-    let nose = depot::on_plan(nose);
-    let middle = depot::on_plan(at.translation);
+    };
+    let base = depot.slot;
+    let nose = site.on_plan(nose);
+    let middle = site.on_plan(at.translation);
     let crossing = (middle.y - 98.0) * (nose.y - 98.0) <= 0.0;
     if !depot.gate_down
         && !gone.0
@@ -512,13 +523,14 @@ fn crash(
         && (70.5..79.5).contains(&nose.x)
     {
         gone.0 = true;
-        acts.write(Act::SmashGate);
+        acts.write(Act::SmashGate { base });
     }
     if speed > 9.0 && told[1] <= 0.0 && at.translation.y < depot::TANK_TALL {
         for (i, tank) in TANKS.into_iter().enumerate() {
             if !depot.blown[i] && nose.distance(tank) < TANK_RADIUS + 0.8 {
                 told[1] = 1.0;
                 acts.write(Act::HitTank {
+                    base,
                     tank: i as u8,
                     harm: DEADLY,
                 });
@@ -529,12 +541,14 @@ fn crash(
 
 /// Throws the cars that this device moves.
 fn feel_booms(
+    origin: Res<Origin>,
     mut booms: MessageReader<Boom>,
     mut cars: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Mine>>,
 ) {
     for boom in booms.read() {
+        let from = origin.hear(boom.at);
         for (at, mut velocity, mut spin) in &mut cars {
-            let away = at.0 - boom.at;
+            let away = at.0 - from;
             let push = 1.0 - away.length() / (BLAST * 1.6);
             if push > 0.0 {
                 velocity.0 += (away.with_y(0.0).normalize_or_zero() * 9.0 + Vec3::Y * 7.0) * push;
@@ -581,8 +595,9 @@ fn hear_acts(
     mut shots: MessageReader<FromClient<MyShot>>,
     senders: Senders,
     view: Res<MyView>,
+    origin: Res<Origin>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
-    mut depot: Query<&mut Depot>,
+    mut depots: Query<(&mut Depot, &mut Raid, &Site)>,
     mut players: Query<(
         &Player,
         &mut Life,
@@ -590,14 +605,10 @@ fn hear_acts(
         Option<&Shown>,
         Has<LocalPlayer>,
     )>,
-    mut raid: ResMut<Raid>,
     mut hurt: MessageWriter<Hurt>,
     mut noise: MessageWriter<Noise>,
     mut again: MessageWriter<StartAgain>,
 ) {
-    let Ok(mut depot) = depot.single_mut() else {
-        return;
-    };
     let place = |id: Option<u8>, players: &Query<_>| -> Option<Vec3> {
         let players: &Query<(
             &Player,
@@ -615,7 +626,7 @@ fn hear_acts(
             noise.write(Noise { at, reach });
         }
         noise.write(Noise {
-            at: shot.message.to,
+            at: origin.hear(shot.message.to),
             reach: 7.0,
         });
     }
@@ -631,29 +642,39 @@ fn hear_acts(
                     from,
                 });
             }
-            Act::HitTank { tank, harm } => {
+            Act::HitTank { base, tank, harm } => {
                 let i = usize::from(tank);
-                if i < 2 && !depot.blown[i] && raid.fuses[i].is_none() {
+                if let Some((depot, mut raid, _)) = depots.iter_mut().find(|d| d.0.slot == base)
+                    && i < 2
+                    && !depot.blown[i]
+                    && raid.fuses[i].is_none()
+                {
                     raid.tanks[i] += f32::from(harm);
                     if raid.tanks[i] >= TANK_TOUGH {
                         raid.fuses[i] = Some(0.0);
                     }
                 }
             }
-            Act::SmashGate => {
-                depot.gate_down = true;
-                noise.write(Noise {
-                    at: depot::place(Vec2::new(75.0, 98.0), 1.0),
-                    reach: 90.0,
-                });
+            Act::SmashGate { base } => {
+                if let Some((mut depot, _, site)) = depots.iter_mut().find(|d| d.0.slot == base) {
+                    depot.gate_down = true;
+                    noise.write(Noise {
+                        at: site.place(Vec2::new(75.0, 98.0), 1.0),
+                        reach: 90.0,
+                    });
+                }
             }
-            Act::CutAlarm => {
-                if depot.alarm == Alarm::Ready {
+            Act::CutAlarm { base } => {
+                if let Some((mut depot, ..)) = depots.iter_mut().find(|d| d.0.slot == base)
+                    && depot.alarm == Alarm::Ready
+                {
                     depot.alarm = Alarm::Cut;
                 }
             }
-            Act::OpenStash(i) => {
-                if let Some(open) = depot.opened.get_mut(usize::from(i)) {
+            Act::OpenStash { base, stash } => {
+                if let Some((mut depot, ..)) = depots.iter_mut().find(|d| d.0.slot == base)
+                    && let Some(open) = depot.opened.get_mut(usize::from(stash))
+                {
                     *open = true;
                 }
             }
@@ -668,7 +689,7 @@ fn hear_acts(
             }
             Act::Restart => {
                 if act.client_id == ClientId::Server {
-                    again.write(StartAgain);
+                    again.write(StartAgain { lost: false });
                 }
             }
         }
@@ -678,8 +699,8 @@ fn hear_acts(
 /// The fuel tanks go up, one after the other.
 fn burn(
     time: Res<Time>,
-    mut raid: ResMut<Raid>,
-    mut depot: Query<&mut Depot>,
+    origin: Res<Origin>,
+    mut depots: Query<(&mut Depot, &mut Raid, &Site)>,
     view: Res<MyView>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
     guards: Query<(&Guard, &Transform)>,
@@ -688,49 +709,51 @@ fn burn(
     mut noise: MessageWriter<Noise>,
     mut booms: MessageWriter<ToClients<Boom>>,
 ) {
-    let Ok(mut depot) = depot.single_mut() else {
-        return;
-    };
-    for (i, tank) in TANKS.into_iter().enumerate() {
-        let Some(left) = &mut raid.fuses[i] else {
-            continue;
-        };
-        *left -= time.delta_secs();
-        if *left > 0.0 {
-            continue;
-        }
-        raid.fuses[i] = None;
-        if std::mem::replace(&mut depot.blown[i], true) {
-            continue;
-        }
-        if !depot.blown[1 - i] {
-            raid.fuses[1 - i] = Some(0.45);
-        }
-        let at = depot::place(tank, 1.5);
-        booms.write(ToClients {
-            targets: SendTargets::All,
-            message: Boom { at },
-        });
-        noise.write(Noise { at, reach: 200.0 });
-        for (guard, place) in &guards {
-            // The tower comes down with its guard.
-            let near = place.translation.distance(at) < BLAST;
-            if (near || guard.id == crate::guards::TOWER) && guard.mood != Mood::Dead {
-                hurt.write(Hurt {
-                    guard: guard.id,
-                    harm: f32::from(DEADLY),
-                    quiet: false,
-                    from: at,
-                });
+    for (mut depot, mut raid, site) in &mut depots {
+        for (i, tank) in TANKS.into_iter().enumerate() {
+            let Some(left) = &mut raid.fuses[i] else {
+                continue;
+            };
+            *left -= time.delta_secs();
+            if *left > 0.0 {
+                continue;
             }
-        }
-        for (player, mut wounds, shown, local) in &mut players {
-            if let Some((eye, car)) = eyes(player.id, local, shown, &view, &cars) {
-                let share = 1.0 - eye.distance(at) / (BLAST * 1.2);
-                // A car is some protection.
-                let most = if car.is_some() { 80.0 } else { 160.0 };
-                if share > 0.0 {
-                    wounds.hurt(share * most);
+            raid.fuses[i] = None;
+            if std::mem::replace(&mut depot.blown[i], true) {
+                continue;
+            }
+            if !depot.blown[1 - i] {
+                raid.fuses[1 - i] = Some(0.45);
+            }
+            let at = site.place(tank, 1.5);
+            booms.write(ToClients {
+                targets: SendTargets::All,
+                message: Boom {
+                    at: origin.tell(at),
+                },
+            });
+            noise.write(Noise { at, reach: 200.0 });
+            for (guard, place) in &guards {
+                // The tower comes down with its guard.
+                let near = place.translation.distance(at) < BLAST;
+                let up = guard.base() == depot.slot && guard.number() == crate::guards::TOWER;
+                if (near || up) && guard.mood != Mood::Dead {
+                    hurt.write(Hurt {
+                        guard: guard.id,
+                        harm: f32::from(DEADLY),
+                        quiet: false,
+                        from: at,
+                    });
+                }
+            }
+            for (player, mut wounds, shown, local) in &mut players {
+                if let Some((eye, car)) = eyes(player.id, local, shown, &view, &cars) {
+                    let share = 1.0 - eye.distance(at) / (BLAST * 1.2);
+                    // A car is some protection.
+                    let most = if car.is_some() { 80.0 } else { 160.0 };
+                    if share > 0.0 {
+                        wounds.hurt(share * most);
+                    }
                 }
             }
         }
@@ -740,7 +763,7 @@ fn burn(
 /// Wounds heal, players go down, and come back.
 fn live(
     time: Res<Time>,
-    mut raid: ResMut<Raid>,
+    mut lost_for: Local<f32>,
     mut players: Query<(&Player, &mut Life, &mut Wounds)>,
     mut cars: Query<&mut Car>,
     mut again: MessageWriter<StartAgain>,
@@ -777,10 +800,10 @@ fn live(
         life.set_if_neq(next);
     }
     let lost = !players.is_empty() && players.iter().all(|p| p.1.down);
-    raid.lost_for = if lost { raid.lost_for + dt } else { 0.0 };
-    if raid.lost_for > LOST_FOR {
-        raid.lost_for = 0.0;
-        again.write(StartAgain);
+    *lost_for = if lost { *lost_for + dt } else { 0.0 };
+    if *lost_for > LOST_FOR {
+        *lost_for = 0.0;
+        again.write(StartAgain { lost: true });
     }
 }
 
@@ -789,26 +812,57 @@ fn live(
 fn call_truck(
     mut commands: Commands,
     time: Res<Time>,
-    mut raid: ResMut<Raid>,
-    depot: Query<&Depot>,
-    trucks: Query<(Entity, &Car, &Transform, &LinearVelocity, &Knocks), With<Wheels>>,
+    mut depots: Query<(Entity, &Depot, &Site, &mut Raid)>,
+    trucks: Query<(Entity, &Car, &Home, &Transform, &LinearVelocity, &Knocks), With<Wheels>>,
     mut help: MessageWriter<Help>,
 ) {
-    let Ok(depot) = depot.single() else { return };
-    if depot.alarm != Alarm::Ringing || matches!(raid.truck, Truck::Done) {
-        return;
+    for (base, depot, site, mut raid) in &mut depots {
+        if depot.alarm != Alarm::Ringing || matches!(raid.truck, Truck::Done) {
+            continue;
+        }
+        let truck = trucks
+            .iter()
+            .find(|t| t.2.0 == base && t.1.look == depot::TRUCK);
+        if let Some(truck) = truck {
+            drive_truck(
+                &mut commands,
+                &time,
+                base,
+                site,
+                &mut raid,
+                truck,
+                &mut help,
+            );
+        }
     }
-    let Some((entity, car, at, velocity, knocks)) = trucks.iter().find(|t| t.1.id == depot::TRUCK)
-    else {
-        return;
-    };
-    let here = depot::on_plan(at.translation);
+}
+
+fn drive_truck(
+    commands: &mut Commands,
+    time: &Time,
+    base: Entity,
+    site: &Site,
+    raid: &mut Raid,
+    (entity, car, _, at, velocity, knocks): (
+        Entity,
+        &Car,
+        &Home,
+        &Transform,
+        &LinearVelocity,
+        &Knocks,
+    ),
+    help: &mut MessageWriter<Help>,
+) {
+    let here = site.on_plan(at.translation);
     let gets_out = match &mut raid.truck {
         Truck::Waiting => {
             let (_, home, _) = depot::CARS[2];
             let ready = car.driver.is_none() && car.gunner.is_none() && here.distance(home) < 9.0;
             raid.truck = if ready {
-                help.write(Help::GetsIn(entity));
+                help.write(Help::GetsIn {
+                    base,
+                    truck: entity,
+                });
                 Truck::Coming {
                     stuck: -2.0,
                     knocks: None,
@@ -835,44 +889,65 @@ fn call_truck(
         raid.truck = Truck::Done;
         commands.entity(entity).remove::<AutoPilot>();
         help.write(Help::GetsOut {
+            base,
             hurt: (hard * 9.0).min(90.0),
         });
         return;
     }
-    let goal = depot::place(Vec2::new((here.x - 14.0).max(70.0), 71.5), 0.0);
+    let goal = site.place(Vec2::new((here.x - 14.0).max(70.0), 71.5), 0.0);
     let speed = if here.x < 104.0 { 6.0 } else { 19.0 };
     let pedals = autopilot::drive_to(at, velocity.0, goal, speed);
     commands.entity(entity).insert(AutoPilot(pedals));
 }
 
-/// The base starts again, on the host.
+/// The base starts again, on the host: every one that has a player near it if
+/// they are all down, and otherwise the one that the host is at.
 #[derive(Message, Clone, Copy, Debug)]
-pub(crate) struct StartAgain;
+pub(crate) struct StartAgain {
+    lost: bool,
+}
 
 fn start_again(
     mut requests: MessageReader<StartAgain>,
-    mut raid: ResMut<Raid>,
-    mut depot: Query<&mut Depot>,
-    mut players: Query<(&mut Life, &mut Wounds)>,
+    mut depots: Query<(Entity, &mut Depot, &Site, &mut Raid)>,
+    view: Res<MyView>,
+    cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
+    mut players: Query<(
+        &Player,
+        &mut Life,
+        &mut Wounds,
+        Option<&Shown>,
+        Has<LocalPlayer>,
+    )>,
     mut park: MessageWriter<ParkAgain>,
 ) {
-    let Ok(mut depot) = depot.single_mut() else {
+    let Some(StartAgain { lost }) = requests.read().last().copied() else {
         return;
     };
-    if requests.read().count() == 0 {
-        // A new game has its own depot.
-        if depot.is_added() {
-            *raid = default();
+    let places: Vec<(u8, bool, Vec3)> = players
+        .iter()
+        .filter_map(|p| Some((p.0.id, p.4, eyes(p.0.id, p.4, p.3, &view, &cars)?.0)))
+        .collect();
+    let mut back: Vec<u8> = Vec::new();
+    for (base, mut depot, site, mut raid) in &mut depots {
+        let near = |p: &&(u8, bool, Vec3)| site.is_near(p.2);
+        if !places.iter().filter(near).any(|p| p.1 || lost) {
+            continue;
         }
-        return;
+        back.extend(places.iter().filter(near).map(|p| p.0));
+        *raid = default();
+        *depot = Depot {
+            section: depot.section,
+            slot: depot.slot,
+            round: depot.round.wrapping_add(1),
+            ..default()
+        };
+        park.write(ParkAgain(base));
     }
-    *raid = default();
-    *depot = Depot {
-        round: depot.round.wrapping_add(1),
-        ..default()
-    };
-    park.write(ParkAgain);
-    for (mut life, mut wounds) in &mut players {
+    for (player, mut life, mut wounds, ..) in &mut players {
+        if !lost && !back.contains(&player.id) {
+            continue;
+        }
         *wounds = default();
         *life = Life {
             again: life.again.wrapping_add(1),

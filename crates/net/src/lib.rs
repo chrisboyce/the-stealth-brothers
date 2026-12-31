@@ -12,6 +12,7 @@ pub mod identity;
 pub mod link;
 pub mod motion;
 mod nearby;
+pub mod origin;
 pub mod players;
 mod sigterm;
 #[cfg(any(test, feature = "testing"))]
@@ -22,6 +23,7 @@ mod tests;
 pub use identity::Identity;
 pub use link::{LinkInfo, Net, NetCommand, Options, PeerStatus, Phase, Reach, route};
 pub use motion::{Motion, Moving, View};
+pub use origin::{Far, Origin, Shift, Shifting};
 pub use players::{
     LocalPlayer, MyView, Player, PlayerSystems, SEND_EVERY, Senders, Shown, WorldTime,
 };
@@ -53,6 +55,7 @@ impl Plugin for NetPlugin {
             AeronetRepliconClientPlugin,
             AeronetRepliconServerPlugin,
             link::LinkPlugin(self.0.clone()),
+            origin::plugin,
             players::plugin,
             sigterm::plugin,
         ));

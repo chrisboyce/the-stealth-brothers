@@ -6,7 +6,9 @@
 //! gives way when rammed until the news of the crash has gone round.
 
 use crate::car::{self, Pedals, Wheels};
-use crate::{Layer, course, depot};
+use crate::depot::{self, Depot, Site};
+use crate::ground::Land;
+use crate::{Layer, course};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
@@ -15,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use tsb_net::{
-    LocalPlayer, Motion, Moving, Net, Phase, Player, PlayerSystems, SEND_EVERY, Senders,
+    LocalPlayer, Motion, Moving, Net, Origin, Phase, Player, PlayerSystems, SEND_EVERY, Senders,
+    Shift, Shifting, Shown,
 };
 
 /// How quickly a car that was pushed off its place returns there.
@@ -34,7 +37,10 @@ pub enum Seat {
 /// A car, and the players in it. The host decides.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Car {
+    /// Never two the same at one time.
     pub id: u8,
+    /// 0 and 1 are jeeps; the others are in [`depot::CARS`].
+    pub look: u8,
     pub driver: Option<u8>,
     pub gunner: Option<u8>,
 }
@@ -110,6 +116,10 @@ impl Moving for CarView {
         self.position
     }
 
+    fn position_mut(&mut self) -> &mut Vec3 {
+        &mut self.position
+    }
+
     fn blend(&self, to: &Self, t: f32, seconds: f32) -> Self {
         let position = if t <= 1.0 {
             // The curve that starts and ends with the right speed.
@@ -145,7 +155,18 @@ impl Moving for CarView {
 pub(crate) struct CarNews {
     driver: Option<u8>,
     pub(crate) time_ms: u32,
+    /// The zero that the view is from.
+    origin: Origin,
     view: CarView,
+}
+
+impl CarNews {
+    fn view(&self, here: &Origin) -> CarView {
+        CarView {
+            position: self.view.position + here.offset(self.origin.0),
+            ..self.view
+        }
+    }
 }
 
 /// A guest who drives tells the host about their car.
@@ -201,14 +222,22 @@ pub struct SendDelay {
 /// would see it start to move late.
 const RESTING: Duration = Duration::from_millis(95);
 
+/// The same, when no other player is near it.
+const FAR_RESTING: Duration = Duration::from_millis(900);
+const FAR: f32 = 160.0;
+
 /// On the host: a car that drives itself, such as the guards' truck. Nobody
 /// can get in meanwhile.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct AutoPilot(pub Pedals);
 
-/// Put the cars of the depot back where they started. On the host.
+/// Put the cars of a depot back where they started. On the host.
 #[derive(Message, Clone, Copy, Debug)]
-pub(crate) struct ParkAgain;
+pub(crate) struct ParkAgain(pub Entity);
+
+/// On the host, on a car that belongs to a depot.
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct Home(pub Entity);
 
 /// On a car that this device moves.
 #[derive(Component)]
@@ -235,6 +264,10 @@ pub struct Effort {
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CarSystems;
 
+/// Moves the cars, in `FixedUpdate`.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct MoveCars;
+
 pub fn plugin(app: &mut App) {
     app.replicate::<Car>()
         .replicate::<CarNews>()
@@ -245,11 +278,11 @@ pub fn plugin(app: &mut App) {
         .init_resource::<DriverInput>()
         .init_resource::<MySeat>()
         .init_resource::<SendDelay>()
+        .add_systems(Update, clear_up.after(PlayerSystems))
         .add_systems(
             Update,
             (
-                park_cars,
-                park_again,
+                park_at_bases,
                 empty_seats,
                 hand_out_seats,
                 hear_drivers,
@@ -265,8 +298,11 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (drive_mine, help_up, follow_news, roll_others).chain(),
+            (drive_mine, help_up, follow_news, roll_others)
+                .chain()
+                .in_set(MoveCars),
         )
+        .add_systems(Shifting, shift)
         .add_systems(
             PostUpdate,
             tell_news
@@ -276,9 +312,8 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// The cars belong to one game: put them out when hosting starts, and clear
-/// whatever is left when a game ends.
-fn park_cars(
+/// The cars belong to one game.
+pub(crate) fn clear_up(
     mut commands: Commands,
     net: Res<Net>,
     mut last: Local<Option<Phase>>,
@@ -291,55 +326,79 @@ fn park_cars(
     for car in &old {
         commands.entity(car).despawn();
     }
-    if phase != Phase::Hosting {
-        return;
-    }
-    for (id, at, heading) in parking() {
-        park(&mut commands, id, at, heading);
+}
+
+fn shift(by: Res<Shift>, mut cars: Query<(&mut Motion<CarView>, &mut Follows)>) {
+    for (mut motion, mut follows) in &mut cars {
+        motion.shift(by.0);
+        if let Some(view) = &mut follows.target {
+            view.position += by.0;
+        }
     }
 }
 
-/// Every car, with its place and heading.
-fn parking() -> impl Iterator<Item = (u8, Vec3, f32)> {
-    let course = course::PARKING.into_iter().enumerate();
-    let course = course.map(|(id, (at, heading))| (id as u8, at, heading));
-    // Not exactly on the ground, which may slope.
-    let depot =
-        depot::CARS.map(|(id, at, heading)| (id, depot::on_ground(at) + Vec3::Y * 0.2, heading));
-    course.chain(depot)
+/// Numbers for new cars. The first two are for those on the course.
+pub(crate) fn free_ids(taken: impl Iterator<Item = u8>) -> impl Iterator<Item = u8> {
+    let taken: Vec<u8> = taken.collect();
+    (2..=u8::MAX).filter(move |id| !taken.contains(id))
 }
 
-fn park(commands: &mut Commands, id: u8, at: Vec3, heading: f32) {
+pub(crate) fn park(
+    commands: &mut Commands,
+    origin: &Origin,
+    id: u8,
+    look: u8,
+    at: Vec3,
+    heading: f32,
+) -> Entity {
     let view = CarView {
         position: at + Vec3::Y * (car::RIDE_HEIGHT + 0.05),
         rotation: Quat::from_rotation_y(heading),
         ..default()
     };
-    commands.spawn((
-        Replicated,
-        Car {
-            id,
-            driver: None,
-            gunner: None,
-        },
-        CarNews { view, ..default() },
-    ));
+    let car = Car {
+        id,
+        look,
+        driver: None,
+        gunner: None,
+    };
+    let news = CarNews {
+        view,
+        origin: *origin,
+        ..default()
+    };
+    commands.spawn((Replicated, car, news)).id()
 }
 
-fn park_again(
+/// When a base wakes up or starts again.
+fn park_at_bases(
     mut commands: Commands,
+    origin: Res<Origin>,
     mut requests: MessageReader<ParkAgain>,
-    old: Query<(Entity, &Car)>,
+    new: Query<Entity, Added<Depot>>,
+    sites: Query<&Site, With<Depot>>,
+    old: Query<(Entity, &Car, Option<&Home>)>,
+    net: Res<Net>,
 ) {
-    if requests.read().count() == 0 {
+    if net.phase() != Phase::Hosting {
         return;
     }
-    let here = |id: u8| usize::from(id) >= course::PARKING.len();
-    for (entity, _) in old.iter().filter(|c| here(c.1.id)) {
-        commands.entity(entity).despawn();
-    }
-    for (id, at, heading) in parking().filter(|c| here(c.0)) {
-        park(&mut commands, id, at, heading);
+    let again: Vec<Entity> = requests.read().map(|r| r.0).collect();
+    let taken: Vec<u8> = old.iter().map(|c| c.1.id).collect();
+    let mut ids = free_ids(taken.into_iter());
+    for base in new.iter().chain(again) {
+        let Ok(site) = sites.get(base) else { continue };
+        for (entity, ..) in old.iter().filter(|c| c.2.is_some_and(|h| h.0 == base)) {
+            commands.entity(entity).despawn();
+        }
+        for (look, at, heading) in depot::CARS {
+            // Not exactly on the ground, which may slope.
+            let at = site.on_ground(at) + Vec3::Y * 0.2;
+            if let Some(id) = ids.next() {
+                let car = park(&mut commands, &origin, id, look, at, site.yaw(heading));
+                commands.entity(car).insert(Home(base));
+            }
+        }
     }
 }
 
@@ -430,16 +489,21 @@ fn hear_drivers(
     }
 }
 
-fn build_bodies(mut commands: Commands, new: Query<(Entity, &CarNews), Added<Car>>) {
+fn build_bodies(
+    mut commands: Commands,
+    origin: Res<Origin>,
+    new: Query<(Entity, &CarNews), Added<Car>>,
+) {
     for (entity, news) in &new {
-        let at = Transform::from_translation(news.view.position).with_rotation(news.view.rotation);
+        let view = news.view(&origin);
+        let at = Transform::from_translation(view.position).with_rotation(view.rotation);
         commands.entity(entity).insert((
             car::body(),
             at,
             Position(at.translation),
             Rotation(at.rotation),
-            LinearVelocity(news.view.velocity),
-            AngularVelocity(news.view.spin),
+            LinearVelocity(view.velocity),
+            AngularVelocity(view.spin),
             CollisionLayers::new(Layer::Car, LayerMask::ALL),
             Motion::<CarView>::default(),
             Follows::default(),
@@ -495,6 +559,7 @@ fn share_out(
 
 fn hear_news(
     time: Res<Time<Virtual>>,
+    origin: Res<Origin>,
     mut cars: Query<(&Car, Ref<CarNews>, &mut Motion<CarView>), Without<Mine>>,
     mut from: Local<bevy::platform::collections::HashMap<u8, Option<u8>>>,
 ) {
@@ -508,7 +573,7 @@ fn hear_news(
         } else if !news.is_changed() && !motion.is_added() {
             continue;
         }
-        motion.push(news.time_ms, time.elapsed_secs_f64(), news.view);
+        motion.push(news.time_ms, time.elapsed_secs_f64(), news.view(&origin));
     }
 }
 
@@ -539,18 +604,21 @@ fn drive_mine(
     space: SpatialQuery,
     seat: Res<MySeat>,
     input: Res<DriverInput>,
-    mut cars: Query<(
-        Entity,
-        &Position,
-        &Rotation,
-        &mut LinearVelocity,
-        &mut AngularVelocity,
-        &mut Wheels,
-        &mut Effort,
-        &mut Knocks,
-        &mut Follows,
-        Option<&AutoPilot>,
-    )>,
+    mut cars: Query<
+        (
+            Entity,
+            &Position,
+            &Rotation,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+            &mut Wheels,
+            &mut Effort,
+            &mut Knocks,
+            &mut Follows,
+            Option<&AutoPilot>,
+        ),
+        Without<RigidBodyDisabled>,
+    >,
 ) {
     for (
         entity,
@@ -599,11 +667,12 @@ fn drive_mine(
 }
 
 /// Cars that rolled over get back on their wheels, and cars that fell out of
-/// the world come back.
+/// the world come back to the road.
 fn help_up(
+    land: Res<Land>,
+    origin: Res<Origin>,
     mut cars: Query<
         (
-            &Car,
             &Wheels,
             &mut Position,
             &mut Rotation,
@@ -613,10 +682,15 @@ fn help_up(
         With<Mine>,
     >,
 ) {
-    for (c, wheels, mut at, mut turn, mut velocity, mut spin) in &mut cars {
+    for (wheels, mut at, mut turn, mut velocity, mut spin) in &mut cars {
         let fell = at.0.y < -40.0;
         if fell {
-            at.0 = parking().find(|p| p.0 == c.id).map_or(at.0, |p| p.1);
+            at.0 = if course::is_here(at.0) {
+                course::PARKING[0].0
+            } else {
+                let along = origin.along(at.0.x);
+                land.on_ground(along, land.lane(along, true), &origin)
+            };
         }
         if fell || wheels.needs_help() {
             car::set_upright(&mut at, &mut turn, &mut velocity, &mut spin);
@@ -724,6 +798,8 @@ fn tell_news(
     net: Res<Net>,
     time: Res<Time<Virtual>>,
     delay: Res<SendDelay>,
+    origin: Res<Origin>,
+    others: Query<&Shown>,
     mut cars: Query<
         (
             &Car,
@@ -753,7 +829,10 @@ fn tell_news(
         // On its springs it always has one step's worth of falling left, 0.1 m/s.
         let rests = car.driver.is_none() && velocity.length() < 0.15 && spin.length() < 0.05;
         let last = told.entry(car.id).or_default();
-        if rests && now.saturating_sub(*last) < RESTING {
+        let near = |p: Vec3| p.distance(at.translation) < FAR;
+        let watched = others.iter().any(|o| near(o.0.position));
+        let often = if watched { RESTING } else { FAR_RESTING };
+        if rests && now.saturating_sub(*last) < often {
             continue;
         }
         *last = now;
@@ -761,6 +840,7 @@ fn tell_news(
             driver: car.driver,
             // Never 0, which is a car nobody has spoken about yet.
             time_ms: now.as_millis() as u32 + 1,
+            origin: *origin,
             // As drawn, which is smooth, and not where physics is by now.
             view: CarView {
                 position: at.translation,

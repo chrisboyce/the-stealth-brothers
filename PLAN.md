@@ -101,7 +101,7 @@ This keeps controls instant without prediction and rollback. It works because th
 
 - Unreliable: player and vehicle state, 30 times a second, latest wins.
 - Reliable: shots that hit, damage, enter/exit vehicle, spawns, joins.
-- Put the protocol version in the ALPN, such as `tsb/4`. On mismatch, show "Update needed".
+- Put the protocol version in the ALPN, such as `tsb/5`. On mismatch, show "Update needed".
 
 ### Seeing who is playing
 
@@ -342,18 +342,18 @@ The fuel depot, built from plain blocks. The order of M4, M5 and M6 was agreed b
 
 - [x] The depot is fun alone (Chris, on the Deck, 2026-12-30: "pretty fun so far"; went in through the hole in the fence and cut the alarm in time. Both Decks were connected, same Wi-Fi, 4 minutes at 5 to 7 ms with no drops)
 - [ ] **[2 Decks]** The depot is fun together: one on the ridge with the rifle, one sneaking in, and also when it goes wrong
-- [ ] Holds 60 fps during a fight, on both Decks
+- [ ] Holds 60 fps during a fight, on both Decks (Chris, 2026-12-30: "definitely smooth"; not yet said of both Decks in a fight)
 
 How it works:
 
-- The depot has its own land beside the driving course, in the same world. The game starts there; the menu goes to the course and back.
-- Its shape is in `crates/sim/src/depot.rs`, in plan coordinates (metres along the road and away from the ridge), and only `depot::place` turns those into the world. Keep it so: M5 has to put the depot anywhere along a generated road.
+- The depot had its own land beside the driving course at first. Since M5 it stands along the highway.
+- Its shape is in `crates/sim/src/depot.rs`, in plan coordinates (metres along the road and away from the ridge), and only its `Site` turns those into the world. Keep it so: a depot can stand anywhere along the highway, on either side of it.
 - The plan guarantees a sneaky way in (the gully, then the hole in the fence), a way through the gate, a ridge to watch and shoot from, and a bank to jump the fence. `depot_tests.rs` checks each of these in the game's own physics.
 - Six guards. A guard who sees somebody shouts after a moment, and then the others know. One runs for the alarm box; stopping that one wins time until the next tries. The alarm brings one truck with three more guards, once ("a single truck is fine for now", Chris, 2026-12-30; more if it is too easy).
 - The rifle is quiet, the automatic is not. The knife kills from behind. Aim slows down a little on guards.
 - Down means 30 seconds in which the other player can help, still able to fire a pistol, and after that back at the ridge. If everybody is down, the base starts again.
 - Loot counts for both players. For now the two stashes are only counted.
-- As in section 5: the host runs the guards and all health; each player decides what their own shots hit. This is protocol 4, so both Decks must be updated together.
+- As in section 5: the host runs the guards and all health; each player decides what their own shots hit.
 
 Not in it yet: friendly fire and its setting, anything inside the stashes, a sky drop instead of coming back at the ridge, shuffled guards and loot.
 
@@ -377,16 +377,34 @@ Our own ideas for building it, to change freely:
 
 Checks:
 
-- [ ] Roads that split and rejoin are generated ahead and removed behind, the same on both Decks
-- [ ] The depot stands along such a road, on its own land, with all its ways in
-- [ ] It runs smoothly at top speed on both Decks (Chris). Try this early, with plain ground: it is the biggest risk
+- [x] Roads that split and rejoin are generated ahead and removed behind, the same on both Decks (proven by tests on `fun-time`: both players build the same land from the map number)
+- [x] The depot stands along such a road, on its own land, with all its ways in (`depot_tests.rs`, on both sides of the road)
+- [ ] It runs smoothly at top speed on both Decks (Chris). Try this early, with plain ground: it is the biggest risk. Measured on 2026-12-30 with `--pictures DIR highway` on both Decks: 4.2 and 4.4 ms a frame, 99% under 6 ms, a few single frames of 20 to 40 ms
 - [ ] **[2 Decks]** Driving far apart, and turning back, both work
+
+How it works:
+
+- `crates/sim/src/land.rs` makes the land from the map number alone, in sections of 768 m: roads, frontage roads, ground, plants, signs, jumps, and which sections have a depot. The host picks the map number and sends it. Nothing else about the land is sent.
+- `ground.rs` gives the land its solid ground, in tiles around everything that moves, and takes it away behind. The host has ground around both players and around cars that still roll. A car with no ground yet is held still instead of falling. `highway.rs` in the game draws it, with coarser tiles further away.
+- Each Deck keeps itself near zero: when it gets far from zero it moves its own world by whole steps of 1024 m along the road (`crates/net/src/origin.rs`). Positions are sent together with the sender's step, so the two never have to agree.
+- A depot wakes when somebody comes within 360 m and is forgotten beyond 900 m, so coming back later finds it fresh. Two can be awake at once, one for each player. Cars left far behind are cleared away.
+- The game starts on the highway beside a jeep. The menu goes to the friend, to the driving course, and back to the highway.
+- This is protocol 5, so both Decks must be updated together.
+- `highway_tests.rs` drives a car several kilometres and back, starts far down the road, and puts two players at different depots.
+
+### M5b: Close-up look
+Chosen by Chris (option "A"), after the highway is proven on the Decks and before M6: surface detail and rounder models, for things seen from close by.
+
+- [ ] The new look is in the game
+- [ ] Frame times measured on both Decks, at the depot and at top speed on the highway
+- [ ] Chris likes it on the Deck
 
 ### M6: Variety
 Variety matters most to Chris: different layouts and contents, not the same things shuffled.
 
 - More kinds of base, checkpoints, patrols and convoys.
 - Hideouts: buildings or lots we come across now and then, to repair, buy, sell and store (Chris). Our idea: what you store turns up at the next one.
+- Large compounds with multi-story buildings "that take a bit of strategy to do quietly and time as well", and more things standing about, such as crates (Chris, 2026-12-30). Our idea: first prove one building with two floors and guards on the stairs, because guards find their way on flat ground only.
 - Then mountains, forests and weather, with terrain that gives different cover from area to area.
 - A second seat that is more than a gun, jumping onto trucks, hacking, a train: see the design summary in Chris's Claude project.
 

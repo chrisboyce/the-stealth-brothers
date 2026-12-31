@@ -6,7 +6,7 @@ use bevy::audio::{AudioSource, PlaybackMode, Volume};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use tsb_net::Net;
-use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_sim::depot::{self, Alarm, Depot, Site};
 use tsb_sim::fight::{Boom, Gun, Slash};
 use tsb_sim::fleet::Effort;
 use tsb_sim::guards::{Guard, Shout};
@@ -321,6 +321,7 @@ fn fight_sounds(
     sounds: Res<Sounds>,
     ear: Query<&Transform, With<Camera3d>>,
     guards: Query<(&Guard, &Transform)>,
+    origin: Res<tsb_net::Origin>,
     mut booms: MessageReader<Boom>,
     mut shouts: MessageReader<Shout>,
     mut slashes: MessageReader<Slash>,
@@ -338,7 +339,11 @@ fn fight_sounds(
         ));
     };
     for boom in booms.read() {
-        play(&sounds.boom, near(boom.at, ear).powf(0.25), 1.0);
+        play(
+            &sounds.boom,
+            near(origin.hear(boom.at), ear).powf(0.25),
+            1.0,
+        );
     }
     for shout in shouts.read() {
         if let Some((guard, at)) = guards.iter().find(|g| g.0.id == shout.guard) {
@@ -355,23 +360,26 @@ fn ring(
     time: Res<Time>,
     net: Res<Net>,
     paused: Res<Time<Virtual>>,
-    depot: Query<&Depot>,
+    depots: Query<(&Depot, &Site)>,
     ear: Query<&Transform, With<Camera3d>>,
     mut rung: Local<f32>,
     mut siren: Query<&mut AudioSink, With<Siren>>,
 ) {
-    let rings = depot.single().is_ok_and(|d| d.alarm == Alarm::Ringing);
-    *rung = if rings {
+    let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
+    // The closest one, if there are two.
+    let ringing = depots.iter().filter(|d| d.0.alarm == Alarm::Ringing);
+    let bell = ringing
+        .map(|d| d.1.place(depot::ALARM, 2.0))
+        .min_by(|a, b| a.distance(ear).total_cmp(&b.distance(ear)));
+    *rung = if bell.is_some() {
         *rung + time.delta_secs()
     } else {
         0.0
     };
     let quiet = paused.is_paused() || !net.phase().in_game();
-    let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
-    let volume = if rings && !quiet && *rung < RINGS {
-        0.4 * near(depot::place(depot::ALARM, 2.0), ear).powf(0.3)
-    } else {
-        0.0
+    let volume = match bell {
+        Some(bell) if !quiet && *rung < RINGS => 0.4 * near(bell, ear).powf(0.3),
+        _ => 0.0,
     };
     for mut sink in &mut siren {
         sink.set_volume(Volume::Linear(volume));

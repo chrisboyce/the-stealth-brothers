@@ -1,7 +1,7 @@
 //! Practice targets and the car's gun. Whoever shoots decides what was hit;
 //! the host keeps count of which targets are down.
 
-use crate::depot::Kind;
+use crate::depot::{Depot, Kind, Of};
 use crate::fight::{Act, Gun};
 use crate::fleet::{Car, MySeat, Seat};
 use crate::guards::{Guard, Mood};
@@ -11,7 +11,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
-use tsb_net::{MyView, Net, Phase, Senders};
+use tsb_net::{Far, MyView, Net, Origin, Phase, Senders, Shift, Shifting};
 
 pub const SHOTS_PER_SECOND: f32 = 9.0;
 const RANGE: f32 = 220.0;
@@ -51,7 +51,7 @@ pub struct Fired {
 
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug)]
 pub(crate) struct MyShot {
-    pub to: Vec3,
+    pub to: Far,
     pub gun: Gun,
 }
 
@@ -59,7 +59,7 @@ pub(crate) struct MyShot {
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct ShotSeen {
     pub by: u8,
-    pub to: Vec3,
+    pub to: Far,
     pub gun: Gun,
 }
 
@@ -73,7 +73,7 @@ struct Knock {
 pub enum Struck {
     Target(usize),
     Guard { id: u8, head: bool },
-    Tank(u8),
+    Tank { base: u8, tank: u8 },
 }
 
 /// Whether the trigger is held.
@@ -104,6 +104,14 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 .in_set(ShotSystems)
                 .after(crate::fleet::CarSystems),
+        )
+        .add_systems(
+            Shifting,
+            |by: Res<Shift>, mut places: ResMut<TargetPlaces>| {
+                for at in &mut places.0 {
+                    at.translation += by.0;
+                }
+            },
         );
 }
 
@@ -131,7 +139,8 @@ pub struct Aim<'w, 's> {
     space: SpatialQuery<'w, 's>,
     places: Res<'w, TargetPlaces>,
     down: Query<'w, 's, &'static Targets>,
-    parts: Query<'w, 's, &'static Kind>,
+    parts: Query<'w, 's, (&'static Kind, &'static Of)>,
+    depots: Query<'w, 's, &'static Depot>,
     guards: Query<'w, 's, (&'static Guard, &'static Transform)>,
 }
 
@@ -148,8 +157,11 @@ impl Aim<'_, '_> {
         let wall = self.space.cast_ray(from, towards, RANGE, true, &filter);
         let tank = wall
             .and_then(|hit| self.parts.get(hit.entity).ok())
-            .and_then(|kind| match kind {
-                Kind::Tank(i) => Some(Struck::Tank(*i)),
+            .and_then(|(kind, of)| match kind {
+                Kind::Tank(tank) => Some(Struck::Tank {
+                    base: self.depots.iter().find(|d| d.section == of.0)?.slot,
+                    tank: *tank,
+                }),
                 _ => None,
             });
         let wall = wall.map_or(RANGE, |hit| hit.distance);
@@ -206,6 +218,7 @@ fn shoot(
     trigger: Res<Trigger>,
     seat: Res<MySeat>,
     view: Res<MyView>,
+    origin: Res<Origin>,
     aim: Aim,
     mut wait: Local<f32>,
     mut fired: MessageWriter<Fired>,
@@ -230,7 +243,10 @@ fn shoot(
         to,
         gun: Gun::Car,
     });
-    shots.write(MyShot { to, gun: Gun::Car });
+    shots.write(MyShot {
+        to: origin.tell(to),
+        gun: Gun::Car,
+    });
     match struck {
         Some(Struck::Target(i)) => {
             knocks.write(Knock { target: i as u8 });

@@ -4,7 +4,7 @@
 //! how long the frames took, which on a Deck hints at how the game will run.
 
 use crate::player::{FirstPerson, GoTo, Options, Place};
-use crate::{cars, depot, hud, menu, perf, player, scene, update};
+use crate::{cars, depot, highway, hud, menu, perf, player, scene, update};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::camera::RenderTarget;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -15,14 +15,17 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::winit::WinitPlugin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tsb_net::{NetCommand, NetPlugin};
-use tsb_sim::depot::{on_ground, place};
+use tsb_net::{NetCommand, NetPlugin, Origin};
+use tsb_sim::car::Pedals;
 use tsb_sim::fight::{Act, Arms, Gun};
+use tsb_sim::ground::NextMap;
 use tsb_sim::range::Trigger;
-use tsb_sim::{Car, DriverInput, MySeat, Seat, SeatRequest, SimPlugin, autopilot, fleet};
+use tsb_sim::{
+    Car, DriverInput, Land, MySeat, Seat, SeatRequest, SimPlugin, autopilot, course, fleet,
+};
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 17] = [
+const SCRIPT: [(u32, &str, Scene); 26] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -77,6 +80,16 @@ const SCRIPT: [(u32, &str, Scene); 17] = [
         Scene::Stand((62.0, 114.0), (88.0, 118.0, 2.0), Hold::Auto),
     ),
     (1590, "depot-10-boom", Scene::Boom),
+    // The highway: at the start, then flat out, and from above.
+    (1700, "highway-0-start", Scene::Start),
+    (1900, "highway-1", Scene::Road { chase: false }),
+    (2400, "highway-2", Scene::Road { chase: true }),
+    (3000, "highway-3", Scene::Road { chase: false }),
+    (3600, "highway-4", Scene::Road { chase: true }),
+    (4200, "highway-5", Scene::Road { chase: false }),
+    (4800, "highway-6", Scene::Road { chase: true }),
+    (5400, "highway-7", Scene::Road { chase: false }),
+    (6000, "highway-8", Scene::Road { chase: true }),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,6 +99,8 @@ enum Scene {
     Gun,
     Stand((f32, f32), (f32, f32, f32), Hold),
     Boom,
+    Start,
+    Road { chase: bool },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,6 +132,8 @@ pub fn run(folder: &str, from: &str) -> AppExit {
                 exit_condition: bevy::window::ExitCondition::DontExit,
                 ..default()
             })
+            // Nothing to hear, and without a sound card its errors never end.
+            .disable::<bevy::audio::AudioPlugin>()
             .disable::<WinitPlugin>(),
         ScheduleRunnerPlugin::run_loop(Duration::ZERO),
     ));
@@ -136,6 +153,7 @@ pub fn run(folder: &str, from: &str) -> AppExit {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
         16_667,
     )))
+    .insert_resource(NextMap(Some(7)))
     .init_resource::<menu::Menu>()
     .init_resource::<update::Update>()
     .add_plugins((
@@ -145,6 +163,7 @@ pub fn run(folder: &str, from: &str) -> AppExit {
         player::plugin,
         cars::plugin,
         depot::plugin,
+        highway::plugin,
         hud::plugin,
         perf::plugin,
         FrameTimeDiagnosticsPlugin::default(),
@@ -175,6 +194,9 @@ fn act(
     mut acts: MessageWriter<Act>,
     mut arms: ResMut<Arms>,
     mut players: Query<&mut FirstPerson>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    cars: Query<(&Car, &Transform)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     studio.frame += 1;
@@ -187,23 +209,30 @@ fn act(
         studio.frame = first.0.saturating_sub(60).max(29);
     }
     let frame = studio.frame;
-    let Some((due, name, scene)) = SCRIPT.iter().find(|s| s.0 >= frame) else {
+    // A kind of picture that was asked for ends with the next kind.
+    let kind = studio.from.split('-').next().unwrap_or_default().to_owned();
+    let wanted = |name: &str| kind.is_empty() || name.starts_with(&kind);
+    let last = SCRIPT.iter().rfind(|s| wanted(s.1)).map_or(0, |s| s.0);
+    let Some((due, name, scene)) = SCRIPT.iter().find(|s| s.0 >= frame && wanted(s.1)) else {
         // The last picture takes a moment to arrive.
-        if frame > SCRIPT[SCRIPT.len() - 1].0 + 60 {
+        if frame > last + 60 {
             // Without the start, when everything is still being loaded.
             let mut took = studio.took.split_off(120);
             took.sort_by(f32::total_cmp);
             let at = |q: f32| took[((took.len() - 1) as f32 * q) as usize];
             info!(
-                "frames: {:.1} ms median, {:.1} ms 95%, {:.1} ms 99%",
+                "frames: {:.1} ms median, {:.1} ms 95%, {:.1} ms 99%, worst {:.1?}",
                 at(0.5),
                 at(0.95),
-                at(0.99)
+                at(0.99),
+                &took[took.len() - 6..],
             );
             exit.write(AppExit::Success);
         }
         return;
     };
+    // The first depot, as it is on its plan.
+    let site = land.site(land.next_depot(0), &origin).expect("a depot");
     let wanted = match scene {
         Scene::Walk => {
             if frame == 30 {
@@ -224,19 +253,23 @@ fn act(
             }
             for mut fp in &mut players {
                 fp.force_zoom = *hold == Hold::Scope;
-                let ground = on_ground(Vec2::from(*from));
-                fp.put(ground, place(Vec2::new(to.0, to.1), to.2));
+                let ground = site.on_ground(Vec2::from(*from));
+                fp.put(ground, site.place(Vec2::new(to.0, to.1), to.2));
             }
             None
         }
         Scene::Boom => {
             if frame + 40 == *due {
-                acts.write(Act::SmashGate);
-                acts.write(Act::HitTank { tank: 0, harm: 200 });
+                acts.write(Act::SmashGate { base: 0 });
+                acts.write(Act::HitTank {
+                    base: 0,
+                    tank: 0,
+                    harm: 200,
+                });
             }
             for mut fp in &mut players {
-                let from = on_ground(Vec2::new(66.0, 82.0));
-                fp.put(from, place(Vec2::new(90.0, 110.0), 4.0));
+                let from = site.on_ground(Vec2::new(66.0, 82.0));
+                fp.put(from, site.place(Vec2::new(90.0, 110.0), 4.0));
             }
             None
         }
@@ -245,14 +278,41 @@ fn act(
             Some(Seat::Driver)
         }
         Scene::Gun => Some(Seat::Gunner),
+        Scene::Start => {
+            if frame + 80 == *due {
+                trips.write(GoTo(Place::Highway));
+            }
+            if frame + 20 == *due {
+                for mut fp in &mut players {
+                    let start = land.start(0, &origin);
+                    fp.put(start, start + Vec3::new(30.0, 1.0, -8.0));
+                }
+            }
+            None
+        }
+        Scene::Road { chase } => {
+            options.chase = *chase;
+            Some(Seat::Driver)
+        }
     };
     if let Some(wanted) = wanted
         && seat.0.map(|s| s.2) != Some(wanted)
     {
-        requests.write(SeatRequest::Take {
-            car: 0,
-            seat: wanted,
-        });
+        let here = land.start(0, &origin);
+        let on_course = !matches!(scene, Scene::Road { .. });
+        let car = cars
+            .iter()
+            .filter(|c| course::is_here(c.1.translation) == on_course)
+            .min_by(|a, b| {
+                let far = |t: &Transform| t.translation.distance(here);
+                far(a.1).total_cmp(&far(b.1))
+            });
+        if let Some((car, _)) = car {
+            requests.write(SeatRequest::Take {
+                car: car.id,
+                seat: wanted,
+            });
+        }
     }
     if frame == *due {
         let path = studio.folder.join(format!("{name}.png"));
@@ -265,12 +325,22 @@ fn act(
 /// After `player` has set the pedals from a gamepad that is not there.
 fn steer(
     seat: Res<MySeat>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     cars: Query<(&Transform, &avian3d::prelude::LinearVelocity), With<Car>>,
     mut input: ResMut<DriverInput>,
     mut trigger: ResMut<Trigger>,
 ) {
     if let Some((at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) {
-        input.0 = autopilot::follow_track(at, velocity.0);
+        input.0 = if course::is_here(at.translation) {
+            autopilot::follow_track(at, velocity.0)
+        } else {
+            Pedals {
+                // As fast as it goes.
+                gas: 1.0,
+                ..autopilot::follow_highway(&land, &origin, at, velocity.0, true, 60.0)
+            }
+        };
     }
     trigger.0 = false;
 }

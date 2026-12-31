@@ -6,7 +6,8 @@
 //! - nothing said: walks in circles;
 //! - `--drive`: waits at the wheel of the green car until someone is at its
 //!   gun, then drives round the track at full speed;
-//! - `--cover`: lies on the ridge at the fuel depot, and shoots every guard that
+//! - `--road`: the same on the highway, on and on;
+//! - `--cover`: lies on the ridge at the closest fuel depot, and shoots every guard that
 //!   knows somebody is there, and those near its friend;
 //! - `--gun`: gets on the gun of a car that someone drives, and shoots targets;
 //! - `--ram`: takes a free car and runs into the car someone else drives.
@@ -20,16 +21,17 @@ use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{
-    LocalPlayer, MyView, Net, NetCommand, NetPlugin, Options, PeerStatus, Phase, Player, Reach,
-    Shown, View, WorldTime, route,
+    LocalPlayer, MyView, Net, NetCommand, NetPlugin, Options, Origin, PeerStatus, Phase, Player,
+    Reach, Shown, View, WorldTime, route,
 };
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
-use tsb_sim::depot::{self, Depot};
+use tsb_sim::depot::{self, Depot, Site};
 use tsb_sim::fight::{Arms, Gun, Life};
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::{Aim, BOARD, Struck, TargetPlaces, Trigger};
 use tsb_sim::{
-    Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay, SimPlugin, Targets, autopilot, fleet,
+    Car, DriverInput, Land, MySeat, Seat, SeatRequest, SendDelay, SimPlugin, Targets, autopilot,
+    fleet,
 };
 
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -43,12 +45,13 @@ enum Habit {
     Walk,
     Drive,
     Race,
+    Road,
     Gun,
     Ram,
     Cover,
 }
 
-const USAGE: &str = "usage: tsb --bot host|join [--drive|--race|--gun|--ram|--cover] [--delay MS] \
+const USAGE: &str = "usage: tsb --bot host|join [--drive|--race|--road|--gun|--ram|--cover] [--delay MS] \
      [--relay-only|--same-network] [--protocol N]";
 
 pub fn run(args: &[String]) -> Result<AppExit, String> {
@@ -69,6 +72,7 @@ pub fn run(args: &[String]) -> Result<AppExit, String> {
     let habit = match () {
         _ if has("--drive") => Habit::Drive,
         _ if has("--race") => Habit::Race,
+        _ if has("--road") => Habit::Road,
         _ if has("--gun") => Habit::Gun,
         _ if has("--ram") => Habit::Ram,
         _ if has("--cover") => Habit::Cover,
@@ -129,16 +133,27 @@ fn work(job: Res<Job>, net: Res<Net>, mut requests: MessageWriter<NetCommand>) {
     }
 }
 
-fn walk(time: Res<Time<Real>>, habit: Res<Habit>, seat: Res<MySeat>, mut view: ResMut<MyView>) {
+fn walk(
+    time: Res<Time<Real>>,
+    habit: Res<Habit>,
+    seat: Res<MySeat>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    mut view: ResMut<MyView>,
+) {
     const RADIUS: f32 = 2.0;
     const SPEED: f32 = 2.0;
     if seat.0.is_some() || *habit == Habit::Cover {
         return;
     }
+    if *habit == Habit::Road {
+        view.0.position = land.start(1, &origin) + Vec3::Y * crate::player::EYE_HEIGHT;
+        return;
+    }
     let angle = time.elapsed_secs() * SPEED / RADIUS;
     let out = Vec3::new(angle.cos(), 0.0, -angle.sin());
     view.0 = View {
-        position: out * RADIUS + Vec3::new(9.0, crate::player::EYE_HEIGHT, 9.0),
+        position: out * RADIUS + Vec3::new(origin.local(9.0), crate::player::EYE_HEIGHT, 9.0),
         yaw: angle,
         pitch: 0.0,
     };
@@ -166,6 +181,10 @@ fn take_seat(
             .iter()
             .find(|c| c.id == 0 && c.driver.is_none())
             .map(|c| take(c, Seat::Driver)),
+        (Habit::Road, None) => cars
+            .iter()
+            .find(|c| c.id > 1 && c.look == 0 && c.driver.is_none())
+            .map(|c| take(c, Seat::Driver)),
         (Habit::Ram, None) => cars
             .iter()
             .filter(|c| c.driver.is_none() && c.gunner.is_none())
@@ -188,6 +207,8 @@ fn drive(
     time: Res<Time<Real>>,
     habit: Res<Habit>,
     seat: Res<MySeat>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     cars: Query<(Entity, &Car, &Transform, &avian3d::prelude::LinearVelocity)>,
     mut back_off: Local<f32>,
     mut input: ResMut<DriverInput>,
@@ -202,6 +223,9 @@ fn drive(
         }
         Habit::Race if car.gunner.is_some() => {
             input.0 = autopilot::race_track(at, velocity.0);
+        }
+        Habit::Road if car.gunner.is_some() => {
+            input.0 = autopilot::follow_highway(&land, &origin, at, velocity.0, true, 45.0);
         }
         Habit::Ram => {
             let Some((_, _, other, speed)) =
@@ -284,6 +308,9 @@ fn cover(
     aim: Aim,
     guards: Query<(&Guard, &Transform)>,
     others: Query<&Shown>,
+    sites: Query<&Site>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     mut arms: ResMut<Arms>,
     mut view: ResMut<MyView>,
     mut trigger: ResMut<Trigger>,
@@ -295,8 +322,6 @@ fn cover(
     if arms.held != Gun::Rifle {
         arms.swap();
     }
-    let from = depot::on_ground(depot::OVERWATCH) + Vec3::Y * 1.1;
-    view.0.position = from;
     trigger.0 = false;
     let friend = |at: Vec3| {
         others
@@ -304,6 +329,16 @@ fn cover(
             .map(|s| s.0.position.distance(at))
             .fold(f32::MAX, f32::min)
     };
+    let site = sites
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            friend(a.on_ground(depot::GULLY[0])).total_cmp(&friend(b.on_ground(depot::GULLY[0])))
+        })
+        .or_else(|| land.site(land.next_depot(0), &origin));
+    let Some(site) = site else { return };
+    let from = site.on_ground(depot::OVERWATCH) + Vec3::Y * 1.1;
+    view.0.position = from;
     let look = |to: Vec3| {
         Transform::from_translation(from)
             .looking_at(to, Vec3::Y)
@@ -382,15 +417,16 @@ fn report(
             others.iter().map(|s| s.0.position).collect::<Vec<_>>(),
         );
     }
-    if let Ok(depot) = depot.single() {
-        let up = guards.iter().filter(|g| g.mood != Mood::Dead).count();
+    for depot in &depot {
+        let guards = || guards.iter().filter(|g| g.base() == depot.slot);
+        let up = guards().filter(|g| g.mood != Mood::Dead).count();
         let lives: Vec<_> = lives
             .iter()
             .map(|l| (l.0.id, l.1.points, l.1.down))
             .collect();
         info!(
             "bot: {up} of {} guards up; {depot:?}; players {lives:?}",
-            guards.iter().len()
+            guards().count()
         );
     }
     for (car, at, velocity) in &cars {

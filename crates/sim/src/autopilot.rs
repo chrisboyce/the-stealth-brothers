@@ -2,7 +2,9 @@
 
 use crate::car::Pedals;
 use crate::course;
+use crate::ground::Land;
 use bevy::prelude::*;
+use tsb_net::Origin;
 
 /// Keeps going round the track, in the direction of growing angles.
 pub fn follow_track(at: &Transform, velocity: Vec3) -> Pedals {
@@ -61,4 +63,33 @@ pub fn drive_to(at: &Transform, velocity: Vec3, goal: Vec3, speed: f32) -> Pedal
         steer: (angle * 2.5).clamp(-1.0, 1.0),
         ..default()
     }
+}
+
+/// Keeps to the right half of the highway, towards +X or -X.
+pub fn follow_highway(
+    land: &Land,
+    origin: &Origin,
+    at: &Transform,
+    velocity: Vec3,
+    forwards: bool,
+    speed: f32,
+) -> Pedals {
+    let way = if forwards { 1.0 } else { -1.0 };
+    let now = velocity.length();
+    let along = origin.along(at.translation.x);
+    let point = |metres: f32| {
+        let there = along + f64::from(way * metres);
+        Vec3::new(origin.local(there), 0.0, land.lane(there, forwards))
+    };
+    // Slower for a bend that is coming.
+    let safe = (0..10)
+        .map(|i| {
+            let metres = 6.0 + i as f32 * 12.0;
+            let [a, b, c] = [0.0, 12.0, 24.0].map(|n| point(metres + n));
+            let bend = (b - a).angle_between(c - b) / a.distance(b);
+            (11.0 / bend.max(0.001) + 12.0 * metres).sqrt()
+        })
+        .fold(f32::MAX, f32::min);
+    let goal = point(8.0 + now * 0.45).with_y(at.translation.y);
+    drive_to(at, velocity, goal, safe.min(speed))
 }

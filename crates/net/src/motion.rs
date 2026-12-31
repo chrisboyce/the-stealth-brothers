@@ -39,6 +39,7 @@ const KEEP: usize = 64;
 /// The state of something that moves.
 pub trait Moving: Copy + Send + Sync + 'static {
     fn position(&self) -> Vec3;
+    fn position_mut(&mut self) -> &mut Vec3;
     /// The state `t` of the way to `to`, which is `seconds` later. `t` above 1
     /// continues the movement.
     fn blend(&self, to: &Self, t: f32, seconds: f32) -> Self;
@@ -54,6 +55,10 @@ pub struct View {
 impl Moving for View {
     fn position(&self) -> Vec3 {
         self.position
+    }
+
+    fn position_mut(&mut self) -> &mut Vec3 {
+        &mut self.position
     }
 
     fn blend(&self, to: &View, t: f32, _seconds: f32) -> View {
@@ -90,6 +95,13 @@ impl<T: Moving> Default for Motion<T> {
 }
 
 impl<T: Moving> Motion<T> {
+    /// Everything it remembers is somewhere else now.
+    pub fn shift(&mut self, by: Vec3) {
+        for (_, _, state) in &mut self.states {
+            *state.position_mut() += by;
+        }
+    }
+
     pub fn push(&mut self, sent_ms: u32, now: f64, view: T) {
         let sent = f64::from(sent_ms) / 1000.0;
         if let Some((newest, _, last)) = self.states.back() {

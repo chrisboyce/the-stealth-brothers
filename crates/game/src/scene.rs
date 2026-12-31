@@ -15,7 +15,7 @@ pub fn plugin(app: &mut App) {
             ..default()
         })
         .add_systems(PreStartup, make_paint)
-        .add_systems(Startup, setup.in_set(Built))
+        .add_systems(Startup, setup)
         .add_systems(Update, (tip_targets, carry_sky));
 }
 
@@ -23,16 +23,11 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource, Clone)]
 pub struct Paint(pub Handle<StandardMaterial>);
 
-/// The course has been built, and what the depot shares with it.
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Built;
-
 /// The meshes of what grows and lies about.
-#[derive(Resource)]
-pub struct Plants([Mesh3d; 3]);
+struct Plants([Mesh3d; 3]);
 
 impl Plants {
-    pub fn spawn(
+    fn spawn(
         &self,
         commands: &mut Commands,
         paint: &MeshMaterial3d<StandardMaterial>,
@@ -116,12 +111,12 @@ fn setup(
             ramp.at,
         ));
     }
-    let plants =
-        Plants([model::pine(), model::rock(), model::bush()].map(|m| Mesh3d(meshes.add(m))));
+    let plants = Plants(
+        [model::pine(), model::rock(), model::bush()].map(|m| Mesh3d(meshes.add(m.build()))),
+    );
     for (plant, at) in course::plants() {
         plants.spawn(&mut commands, &paint, plant, at);
     }
-    commands.insert_resource(plants);
     let target = Mesh3d(meshes.add(model::target()));
     for (i, place) in places.0.iter().enumerate() {
         commands.spawn((Target(i, 0.0), target.clone(), paint.clone(), *place));

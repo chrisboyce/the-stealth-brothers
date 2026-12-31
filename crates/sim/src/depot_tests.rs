@@ -1,23 +1,59 @@
 //! The depot played by a machine, as fast as it can.
 
-use crate::depot::{self, Alarm, Depot, on_ground, place};
+use crate::depot::{self, Alarm, Depot, Site};
 use crate::fight::{Act, Arms, Gun, Life, Slash};
 use crate::fleet::{AutoPilot, Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
+use crate::ground::NextMap;
 use crate::guards::{Guard, Mood, POSTED};
 use crate::range::Trigger;
 use crate::tests::Turn;
 use crate::*;
 use bevy::time::TimeUpdateStrategy;
+use std::cell::Cell;
 use std::time::Duration;
-use tsb_net::{MyView, NetCommand, NetPlugin, Options, View};
+use tsb_net::{MyView, NetCommand, NetPlugin, Options, Origin, View};
 
 const EYE: f32 = 1.7;
 const LOW: f32 = 1.0;
 
 struct Base(App, #[allow(dead_code)] Turn);
 
+thread_local! {
+    /// Where the depot of this test is.
+    static HERE: Cell<Option<Site>> = const { Cell::new(None) };
+}
+
+fn here() -> Site {
+    HERE.get().expect("a base")
+}
+
+fn place(at: Vec2, up: f32) -> Vec3 {
+    here().place(at, up)
+}
+
+fn on_ground(at: Vec2) -> Vec3 {
+    here().on_ground(at)
+}
+
+fn on_plan(at: Vec3) -> Vec2 {
+    here().on_plan(at)
+}
+
+/// The number of a map whose first depot, in section 2, is on this side.
+pub(crate) fn map_with(turned: bool) -> u32 {
+    let turns = |map: &u32| {
+        let site = land::World::new(*map).site(2, &Origin(0));
+        site.is_some_and(|s| s.turned == turned)
+    };
+    (1..).find(turns).unwrap()
+}
+
 impl Base {
     fn new() -> Self {
+        Self::on_side(true)
+    }
+
+    fn on_side(turned: bool) -> Self {
         let turn = Turn::wait(false);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
@@ -29,9 +65,20 @@ impl Base {
         app.finish();
         app.cleanup();
         app.world_mut().write_message(NetCommand::Host);
+        app.insert_resource(NextMap(Some(map_with(turned))));
         let mut base = Self(app, turn);
-        base.stand(depot::on_plan(depot::start(0)), EYE);
-        base.run(0.5);
+        base.run(0.1);
+        // This moves the zero, and with it the site.
+        for _ in 0..2 {
+            let world = base.0.world();
+            let origin = world.resource::<Origin>();
+            HERE.set(world.resource::<Land>().site(2, origin));
+            base.stand(depot::start(0), EYE);
+            base.run(0.3);
+        }
+        assert_eq!(base.0.world().resource::<Origin>().0, 2);
+        base.until(5.0, |b| !b.guards().is_empty());
+        base.run(0.3);
         assert_eq!(base.guards().len(), usize::from(POSTED));
         base
     }
@@ -113,12 +160,19 @@ impl Base {
         assert_eq!(self.guard(guard).0.mood, Mood::Dead);
     }
 
-    fn car(&mut self, id: u8) -> (Entity, Transform, Vec3) {
+    /// The number of the base's car that looks like this.
+    fn id(&mut self, look: u8) -> u8 {
+        let world = self.0.world_mut();
+        let mut cars = world.query::<&Car>();
+        cars.iter(world).find(|c| c.look == look).unwrap().id
+    }
+
+    fn car(&mut self, look: u8) -> (Entity, Transform, Vec3) {
         let world = self.0.world_mut();
         world
             .query::<(Entity, &Car, &Position, &Rotation, &LinearVelocity)>()
             .iter(world)
-            .find(|c| c.1.id == id)
+            .find(|c| c.1.look == look)
             .map(|(e, _, p, r, v)| (e, Transform::from_translation(p.0).with_rotation(r.0), v.0))
             .expect("there is such a car")
     }
@@ -133,8 +187,9 @@ impl Base {
 
     /// Get in the jeep and drive it by these points of the plan.
     fn drive(&mut self, by: &[(f32, f32, f32)], mut each: impl FnMut(&mut Self, Transform, Vec3)) {
+        let car = self.id(depot::JEEP);
         self.0.world_mut().write_message(SeatRequest::Take {
-            car: depot::JEEP,
+            car,
             seat: Seat::Driver,
         });
         self.run(0.2);
@@ -151,7 +206,7 @@ impl Base {
                 assert!(
                     left > 0.0,
                     "stuck at {} for {x} {y}",
-                    depot::on_plan(at.translation)
+                    on_plan(at.translation)
                 );
                 let pedals = autopilot::drive_to(&at, velocity, goal, *speed);
                 self.0.world_mut().resource_mut::<DriverInput>().0 = pedals;
@@ -214,7 +269,7 @@ fn the_ridge_the_start_and_the_gully_are_safe() {
     let mut base = Base::new();
     for (at, eye) in [
         (depot::OVERWATCH, EYE),
-        (depot::on_plan(depot::start(1)), EYE),
+        (depot::start(1), EYE),
         (Vec2::new(28.5, 30.0), EYE),
         (Vec2::new(29.6, 74.0), EYE),
         (Vec2::new(30.3, 100.0), LOW),
@@ -235,24 +290,31 @@ fn the_ridge_the_start_and_the_gully_are_safe() {
 /// back, to the alarm box.
 #[test]
 fn somebody_can_sneak_in_and_cut_the_alarm() {
-    let mut base = Base::new();
+    for turned in [false, true] {
+        sneak_in(turned);
+    }
+}
+
+fn sneak_in(turned: bool) {
+    let mut base = Base::on_side(turned);
     let way = [(30.9, 122.0), (36.5, 133.5), (45.0, 137.0), (48.5, 137.5)].map(Vec2::from);
     base.stand(way[0], LOW);
     // Wait until the one at the back walks away.
     base.until(90.0, |b| {
         let (_, at) = b.guard(3);
-        let here = depot::on_plan(at.translation);
-        at.forward().x > 0.8 && here.x > 60.0 && here.x < 64.0
+        let here = on_plan(at.translation);
+        let along = on_plan(at.translation + *at.forward()) - here;
+        along.x > 0.8 && here.x > 60.0 && here.x < 64.0
     });
     let creep = |base: &mut Base, to: Vec2| {
         for _ in 0..3000 {
-            let here = depot::on_plan(base.0.world().resource::<MyView>().0.position);
+            let here = on_plan(base.0.world().resource::<MyView>().0.position);
             let step = (to - here).clamp_length_max(2.2 / STEPS as f32);
             base.stand(here + step, LOW);
             base.run(1.01 / STEPS as f32);
             for (g, at) in base.guards() {
                 if g.notice > 2 {
-                    println!("at {here}: {g:?} at {}", depot::on_plan(at.translation));
+                    println!("at {here}: {g:?} at {}", on_plan(at.translation));
                 }
             }
             if here.distance(to) < 0.1 {
@@ -270,17 +332,17 @@ fn somebody_can_sneak_in_and_cut_the_alarm() {
     // The guard comes back. Stab from behind once past.
     creep(&mut base, Vec2::new(49.0, 140.5));
     let (guard, at) = base.guard(3);
-    println!(
-        "guard 4 is {:?} at {}",
-        guard.mood,
-        depot::on_plan(at.translation)
-    );
+    println!("guard 4 is {:?} at {}", guard.mood, on_plan(at.translation));
     creep(&mut base, Vec2::new(63.0, 142.0));
-    base.act(Act::CutAlarm);
+    base.act(Act::CutAlarm { base: 0 });
     assert_eq!(base.depot().alarm, Alarm::Cut);
     // Now as loud as you like: no truck.
     base.stand(depot::OVERWATCH, EYE);
-    base.act(Act::HitTank { tank: 0, harm: 200 });
+    base.act(Act::HitTank {
+        base: 0,
+        tank: 0,
+        harm: 200,
+    });
     base.run(20.0);
     assert_eq!(base.depot().alarm, Alarm::Cut);
     assert_eq!(base.depot().round, 0, "shot down on the ridge");
@@ -294,7 +356,7 @@ fn the_knife_is_deadly_only_from_behind() {
         let (guard, at) = base.guard(4);
         assert_ne!(guard.mood, Mood::Dead);
         let from = at.translation + at.back() * side * 1.3;
-        base.stand(depot::on_plan(from), LOW);
+        base.stand(on_plan(from), LOW);
         base.aim(at.translation + Vec3::Y);
         base.0.world_mut().write_message(Slash);
         base.run(0.05);
@@ -354,7 +416,7 @@ fn a_loud_attack_brings_the_alarm_and_one_truck() {
     println!("shout {shout:.1}, runner +{runner:.1}, alarm +{ring:.1}, truck +{there:.1} s");
     assert!(ring > 2.0, "no time to stop the runner");
     let (_, truck, _) = base.car(depot::TRUCK);
-    let truck = depot::on_plan(truck.translation);
+    let truck = on_plan(truck.translation);
     println!("the truck stands at {truck}");
     assert!((70.0..110.0).contains(&truck.x) && (66.0..82.0).contains(&truck.y));
     // The guards get off the road and look for whoever it was.
@@ -389,8 +451,9 @@ fn stopping_the_runner_wins_time() {
 #[test]
 fn without_the_truck_no_help_comes() {
     let mut base = Base::new();
+    let car = base.id(depot::TRUCK);
     base.0.world_mut().write_message(SeatRequest::Take {
-        car: depot::TRUCK,
+        car,
         seat: Seat::Driver,
     });
     base.run(0.5);
@@ -451,7 +514,11 @@ fn the_jeep_can_ram_the_gate_and_the_tanks() {
     });
     assert!(base.depot().gate_down);
     assert!(after > 9.0, "the gate stopped it: {after} m/s");
-    base.act(Act::HitTank { tank: 0, harm: 200 });
+    base.act(Act::HitTank {
+        base: 0,
+        tank: 0,
+        harm: 200,
+    });
     base.run(2.0);
     assert_eq!(base.depot().blown, [true, true]);
     assert_eq!(base.guard(1).0.mood, Mood::Dead);
@@ -474,7 +541,7 @@ fn the_jeep_can_jump_the_fence() {
         Rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
     ));
     base.drive(&[(122.0, 119.0, 20.0), (96.0, 119.0, 20.0)], |_, at, _| {
-        let here = depot::on_plan(at.translation);
+        let here = on_plan(at.translation);
         if (103.0..107.0).contains(&here.x) {
             highest = highest.max(at.translation.y);
         }
@@ -498,7 +565,7 @@ fn fences_stop_cars() {
     ));
     base.run(2.0);
     let (_, at, _) = base.car(depot::JEEP);
-    assert!(depot::on_plan(at.translation).y < 98.0);
+    assert!(on_plan(at.translation).y < 98.0);
 }
 
 #[test]
@@ -515,30 +582,32 @@ fn killing_everyone_clears_the_base() {
 /// Ramming the truck on its way.
 #[test]
 fn the_truck_can_be_stopped() {
-    let mut base = Base::new();
+    let mut base = Base::on_side(false);
     let world = base.0.world_mut();
     world.query::<&mut Depot>().single_mut(world).unwrap().alarm = Alarm::Ringing;
     base.run(1.0);
     let world = base.0.world_mut();
     let mut busy = world.query::<(&Car, &AutoPilot)>();
-    assert_eq!(busy.single(world).unwrap().0.id, depot::TRUCK);
+    assert_eq!(busy.single(world).unwrap().0.look, depot::TRUCK);
     // Nobody gets in while it drives.
+    let car = base.id(depot::TRUCK);
     base.0.world_mut().write_message(SeatRequest::Take {
-        car: depot::TRUCK,
+        car,
         seat: Seat::Driver,
     });
     base.run(0.2);
     assert!(base.0.world().resource::<MySeat>().0.is_none());
     base.until(20.0, |b| {
-        depot::on_plan(b.car(depot::TRUCK).1.translation).x < 150.0
+        on_plan(b.car(depot::TRUCK).1.translation).x < 150.0
     });
     let (truck, at, _) = base.car(depot::TRUCK);
     let (jeep, ..) = base.car(depot::JEEP);
+    let along = place(Vec2::X, 0.0) - place(Vec2::ZERO, 0.0);
     assert!(base.0.world().get::<Mine>(truck).is_some());
     base.0.world_mut().entity_mut(jeep).insert((
-        Position(at.translation + Vec3::new(-7.0, 0.3, 0.0)),
-        LinearVelocity(Vec3::X * 15.0),
-        Rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
+        Position(at.translation - along * 7.0 + Vec3::Y * 0.3),
+        LinearVelocity(along * 15.0),
+        Rotation(Transform::default().looking_to(along, Vec3::Y).rotation),
     ));
     base.run(1.0);
     let all = base.guards();

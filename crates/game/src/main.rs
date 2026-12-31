@@ -6,6 +6,7 @@
 mod bot;
 mod cars;
 mod depot;
+mod highway;
 mod hud;
 mod menu;
 mod model;
@@ -97,6 +98,7 @@ fn main() -> AppExit {
             player::plugin,
             cars::plugin,
             depot::plugin,
+            highway::plugin,
             menu::plugin,
             hud::plugin,
             sound::plugin,

@@ -15,6 +15,11 @@ const YARD: f32 = 24.0;
 const RIM: f32 = 138.0;
 pub const TRACK_HALF_WIDTH: f32 = 6.0;
 
+/// Whether a place is on the course. The highway is far away along Z.
+pub fn is_here(at: Vec3) -> bool {
+    at.z < 1000.0
+}
+
 /// Where the cars wait.
 pub const PARKING: [(Vec3, f32); 2] = [
     (Vec3::new(-5.0, 0.0, -6.0), 0.0),
@@ -154,12 +159,19 @@ pub enum Plant {
 
 impl Plant {
     /// Radius and height of what a car bumps into. Bushes give way.
-    pub(crate) fn solid(self) -> Option<(f32, f32)> {
+    fn solid(self) -> Option<(f32, f32)> {
         match self {
             Plant::Pine => Some((0.25, 4.0)),
             Plant::Rock => Some((0.95, 1.2)),
             Plant::Bush => None,
         }
+    }
+
+    pub(crate) fn collider(self, at: Transform) -> Option<(Collider, Transform)> {
+        let (radius, tall) = self.solid()?;
+        let up = Vec3::Y * tall / 2.0 * at.scale.y;
+        let at = at.with_translation(at.translation + up);
+        Some((Collider::cylinder(radius, tall), at))
     }
 }
 
@@ -210,16 +222,8 @@ pub fn targets() -> Vec<Transform> {
 }
 
 pub(crate) fn spawn_colliders(mut commands: Commands) {
-    let points: Vec<Vec3> = triangles().flatten().collect();
-    let faces = (0..points.len() as u32 / 3)
-        .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
-        .collect();
     let layers = CollisionLayers::new(Layer::Ground, LayerMask::ALL);
-    let ground = Collider::trimesh_with_config(
-        points,
-        faces,
-        TrimeshFlags::MERGE_DUPLICATE_VERTICES | TrimeshFlags::FIX_INTERNAL_EDGES,
-    );
+    let ground = crate::depot::solid_ground(triangles());
     commands.spawn((RigidBody::Static, ground, layers));
     // Nobody drives off the edge.
     for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
@@ -242,13 +246,8 @@ pub(crate) fn spawn_colliders(mut commands: Commands) {
         }
     }
     for (plant, at) in plants() {
-        if let Some((radius, tall)) = plant.solid() {
-            commands.spawn((
-                RigidBody::Static,
-                Collider::cylinder(radius, tall),
-                layers,
-                at.with_translation(at.translation + Vec3::Y * tall / 2.0 * at.scale.y),
-            ));
+        if let Some((shape, at)) = plant.collider(at) {
+            commands.spawn((RigidBody::Static, shape, layers, at));
         }
     }
 }

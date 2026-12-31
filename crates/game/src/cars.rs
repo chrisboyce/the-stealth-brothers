@@ -8,14 +8,14 @@ use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use std::time::Duration;
-use tsb_net::{LocalPlayer, MyView, Player, Shown, View};
+use tsb_net::{LocalPlayer, MyView, Origin, Player, Shift, Shifting, Shown, View};
 use tsb_sim::car::{RIDE_HEIGHT, WHEEL_RADIUS, WHEELS};
-use tsb_sim::depot::{self, Depot};
+use tsb_sim::depot::{self, Depot, Site};
 use tsb_sim::fight::{Boom, Gun, Life};
 use tsb_sim::fleet::{Knocks, Mine};
 use tsb_sim::guards::{Guard, GuardShot};
 use tsb_sim::range::ShotSystems;
-use tsb_sim::{Car, Fired, MySeat, Seat, ShotSeen, Wheels, course};
+use tsb_sim::{Car, Fired, Land, MySeat, Seat, ShotSeen, Wheels, course};
 
 const MAX_PUFFS: usize = 140;
 /// News of a crash between two cars comes back within this many seconds.
@@ -28,6 +28,14 @@ pub fn plugin(app: &mut App) {
         .add_message::<Shot>()
         .add_message::<Impact>()
         .add_systems(Startup, load)
+        .add_systems(
+            Shifting,
+            |by: Res<Shift>, mut tracers: Query<&mut Tracer>| {
+                for mut tracer in &mut tracers {
+                    tracer.to += by.0;
+                }
+            },
+        )
         .add_systems(
             Update,
             (
@@ -139,7 +147,7 @@ fn dress_cars(
     let paint = MeshMaterial3d(paint.0.clone());
     let ground = Vec3::NEG_Y * RIDE_HEIGHT;
     for (entity, car) in &new {
-        let body = look.cars[usize::from(car.id) % 5].clone();
+        let body = look.cars[usize::from(car.look) % 5].clone();
         commands.entity(entity).with_children(|c| {
             c.spawn((
                 Mesh3d(body),
@@ -314,6 +322,7 @@ fn see_shots(
     look: Res<Look>,
     seat: Res<MySeat>,
     view: Res<MyView>,
+    origin: Res<Origin>,
     mut fired: MessageReader<Fired>,
     mut seen: MessageReader<ShotSeen>,
     cars: Query<(&Car, &Transform)>,
@@ -329,7 +338,7 @@ fn see_shots(
     let others = seen.read().map(|s| {
         let car = cars.iter().find(|c| c.0.shooter() == Some(s.by));
         let car = car.filter(|_| s.gun == Gun::Car).map(|c| c.0.id);
-        (car, Some(s.by), s.to, false, false, s.gun)
+        (car, Some(s.by), origin.hear(s.to), false, false, s.gun)
     });
     for (car, by, to, hit, mine, gun) in mine.chain(others).collect::<Vec<_>>() {
         let car = car.and_then(|id| cars.iter().find(|c| c.0.id == id));
@@ -394,6 +403,8 @@ fn draw_streak(commands: &mut Commands, look: &Look, from: Vec3, to: Vec3) {
 fn see_guard_shots(
     mut commands: Commands,
     look: Res<Look>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     mut seen: MessageReader<GuardShot>,
     guards: Query<(&Guard, &Transform)>,
     me: Query<&Player, With<LocalPlayer>>,
@@ -408,10 +419,11 @@ fn see_guard_shots(
         };
         let from = *at * Vec3::new(0.1, 1.2, -1.05);
         // Those that miss go on, into the ground behind.
-        let way = (shot.to - from).normalize_or_zero();
+        let end = origin.hear(shot.to);
+        let way = (end - from).normalize_or_zero();
         let ground = (1..30)
-            .map(|i| shot.to + way * i as f32)
-            .find(|p| p.y < depot::on_ground(depot::on_plan(*p)).y);
+            .map(|i| end + way * i as f32)
+            .find(|p| p.y < land.height(origin.along(p.x), p.z));
         shots.write(Shot {
             from,
             mine: false,
@@ -419,9 +431,9 @@ fn see_guard_shots(
         });
         // No dust in the face of whoever is hit.
         match (shot.hit, ground) {
-            (Some(_), _) => draw_streak(&mut commands, &look, from, shot.to),
+            (Some(_), _) => draw_streak(&mut commands, &look, from, end),
             (_, Some(to)) => draw_shot(&mut commands, &look, from, to, false),
-            (_, None) => draw_streak(&mut commands, &look, from, shot.to + way * 30.0),
+            (_, None) => draw_streak(&mut commands, &look, from, end + way * 30.0),
         }
         if shot.hit.is_some() && shot.hit == me.single().ok().map(|p| p.id) {
             shake.0 = shake.0.max(0.45);
@@ -440,14 +452,16 @@ fn see_booms(
     mut commands: Commands,
     look: Res<Look>,
     view: Res<MyView>,
+    origin: Res<Origin>,
     mut booms: MessageReader<Boom>,
     mut shake: ResMut<Shake>,
 ) {
     for boom in booms.read() {
-        let near = 1.0 - boom.at.distance(view.0.position) / 140.0;
+        let middle = origin.hear(boom.at);
+        let near = 1.0 - middle.distance(view.0.position) / 140.0;
         shake.0 = shake.0.max(near.max(0.0) * 1.2);
         for i in 0..46 {
-            let r = |salt| course::random(i, boom.at.z as i32, salt);
+            let r = |salt| course::random(i, middle.z as i32, salt);
             let out = Quat::from_rotation_y(r(1) * std::f32::consts::TAU) * Vec3::X;
             let fling = out * (3.0 + 14.0 * r(2)) + Vec3::Y * (3.0 + 13.0 * r(3));
             let glow = i % 3 != 0;
@@ -457,7 +471,7 @@ fn see_booms(
                 1.6 + 1.5 * r(4)
             };
             let size = 0.6 + 1.6 * r(5);
-            let at = boom.at + out * r(6);
+            let at = middle + out * r(6);
             spawn_cloud(&mut commands, &look, glow, at, fling, life, size);
         }
     }
@@ -468,7 +482,7 @@ fn smoulder(
     mut commands: Commands,
     time: Res<Time>,
     look: Res<Look>,
-    depot: Query<&Depot>,
+    depots: Query<(&Depot, &Site)>,
     mut due: Local<f32>,
     mut count: Local<i32>,
 ) {
@@ -477,12 +491,14 @@ fn smoulder(
         return;
     }
     *due = 0.0;
-    let Ok(depot) = depot.single() else { return };
-    for (i, tank) in depot::TANKS.into_iter().enumerate() {
-        if depot.blown[i] {
+    for (depot, site) in &depots {
+        for (i, tank) in depot::TANKS.into_iter().enumerate() {
+            if !depot.blown[i] {
+                continue;
+            }
             *count += 1;
             let r = |salt| course::random(*count, i as i32, salt);
-            let from = depot::place(tank, 0.5) + Vec3::new(r(1) - 0.5, 0.0, r(2) - 0.5) * 2.5;
+            let from = site.place(tank, 0.5) + Vec3::new(r(1) - 0.5, 0.0, r(2) - 0.5) * 2.5;
             let up = Vec3::new(0.8, 4.5 + r(3) * 2.0, 0.3);
             spawn_cloud(&mut commands, &look, false, from, up, 3.0, 0.9 + r(4));
             spawn_cloud(&mut commands, &look, true, from, up * 0.4, 0.5, 0.45);
@@ -526,7 +542,7 @@ fn spawn_puff(
 ) {
     let on_track = course::track_distance(at.x, at.z) < course::TRACK_HALF_WIDTH + 1.0
         || at.x.hypot(at.z) < 25.0
-        || depot::is_here(at);
+        || !course::is_here(at);
     let material = if glow {
         &look.glow
     } else {

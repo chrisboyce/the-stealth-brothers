@@ -5,9 +5,10 @@
 use crate::player::{self, deadzone};
 use crate::update::{self, Update as SelfUpdate};
 use bevy::prelude::*;
-use tsb_net::{MyView, Net, NetCommand, PeerStatus, Phase};
+use tsb_net::{LocalPlayer, MyView, Net, NetCommand, PeerStatus, Phase, Player};
+use tsb_sim::depot::Site;
 use tsb_sim::fight::Act;
-use tsb_sim::{Assist, depot};
+use tsb_sim::{Assist, course};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Menu>()
@@ -84,8 +85,12 @@ struct Situation {
     peers: Vec<Peer>,
     update_ready: bool,
     assist: Assist,
-    /// The player is at the depot, not on the driving course.
-    at_depot: bool,
+    /// On the driving course, not on the highway.
+    on_course: bool,
+    /// A base is close.
+    at_base: bool,
+    /// The other player, if there is one.
+    friend: Option<String>,
     /// Only on test builds: whether the relay is forced.
     relay_only: Option<bool>,
 }
@@ -146,17 +151,21 @@ fn screen(s: Situation) -> Option<Screen> {
             Assist::Light => "Driving help: a little",
         };
         out.buttons.push(button(Action::Assist, text));
-        if s.phase == Phase::Hosting {
+        if s.phase == Phase::Hosting && s.at_base {
             out.buttons
                 .push(button(Action::Again, "Start the base again"));
         }
-        out.buttons.push(if s.at_depot {
+        if let Some(friend) = &s.friend {
+            let go = Action::GoTo(player::Place::Friend);
+            out.buttons.push((go, format!("Go to {friend}")));
+        }
+        out.buttons.push(if !s.on_course {
             button(
                 Action::GoTo(player::Place::Course),
                 "Go to the driving course",
             )
         } else {
-            button(Action::GoTo(player::Place::Depot), "Go to the fuel depot")
+            button(Action::GoTo(player::Place::Highway), "Go to the highway")
         });
     }
     match s.relay_only {
@@ -182,6 +191,8 @@ fn refresh(
     update: Res<SelfUpdate>,
     options: Res<player::Options>,
     view: Res<MyView>,
+    sites: Query<&Site>,
+    friends: Query<&Player, Without<LocalPlayer>>,
     mut menu: ResMut<Menu>,
 ) {
     if !net.phase().in_game() {
@@ -205,7 +216,9 @@ fn refresh(
             .collect(),
         update_ready: update.ready(),
         assist: options.assist,
-        at_depot: depot::is_here(view.0.position),
+        on_course: course::is_here(view.0.position),
+        at_base: sites.iter().any(|s| s.is_near(view.0.position)),
+        friend: friends.iter().next().map(|f| f.name.clone()),
         relay_only: (net.has_identity() && update::IS_TEST_BUILD).then(|| net.relay_only()),
     });
     menu.show(screen);
@@ -414,7 +427,9 @@ mod tests {
             }],
             update_ready: false,
             assist: Assist::Full,
-            at_depot: true,
+            on_course: false,
+            at_base: true,
+            friend: (phase != Phase::Menu).then(|| "Ann".into()),
             relay_only: None,
         }
     }
@@ -437,6 +452,7 @@ mod tests {
                 "Join Ann",
                 "Driving help: full",
                 "Start the base again",
+                "Go to Ann",
                 "Go to the driving course",
                 "Leave game"
             ]
@@ -451,6 +467,7 @@ mod tests {
             [
                 "Resume",
                 "Driving help: full",
+                "Go to Ann",
                 "Go to the driving course",
                 "Leave game"
             ]

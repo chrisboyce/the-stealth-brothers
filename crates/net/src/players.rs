@@ -4,6 +4,7 @@
 use crate::MAX_PLAYERS;
 use crate::link::{Guest, LinkSystems, Net, Phase};
 use crate::motion::{Motion, View};
+use crate::origin::{Far, Origin};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
@@ -37,31 +38,31 @@ pub struct Player {
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     time_ms: u32,
-    position: [f32; 3],
+    position: Far,
     yaw: f32,
     pitch: f32,
 }
 
 impl Pose {
-    fn new(time_ms: u32, view: View) -> Self {
+    fn new(time_ms: u32, view: View, origin: &Origin) -> Self {
         Self {
             time_ms,
-            position: view.position.to_array(),
+            position: origin.tell(view.position),
             yaw: view.yaw,
             pitch: view.pitch,
         }
     }
 
-    pub fn view(&self) -> View {
+    pub fn view(&self, origin: &Origin) -> View {
         View {
-            position: self.position.into(),
+            position: origin.hear(self.position),
             yaw: self.yaw,
             pitch: self.pitch,
         }
     }
 
     fn is_sane(&self) -> bool {
-        self.view().position.is_finite() && self.yaw.is_finite() && self.pitch.is_finite()
+        self.position.is_finite() && self.yaw.is_finite() && self.pitch.is_finite()
     }
 }
 
@@ -280,18 +281,20 @@ fn send_my_pose(
     net: Res<Net>,
     time: Res<Time<Real>>,
     view: Res<MyView>,
+    origin: Res<Origin>,
     mut messages: MessageWriter<MyPose>,
 ) {
     if net.phase().in_game() {
         // Never 0, which is a player who has not said anything yet.
         let time_ms = time.elapsed().as_millis() as u32 + 1;
-        messages.write(MyPose(Pose::new(time_ms, view.0)));
+        messages.write(MyPose(Pose::new(time_ms, view.0, &origin)));
     }
 }
 
 fn follow_others(
     mut commands: Commands,
     time: Res<Time<Real>>,
+    origin: Res<Origin>,
     mut players: Query<
         (Entity, Ref<Pose>, Option<&mut Motion>),
         (With<Player>, Without<LocalPlayer>),
@@ -304,7 +307,7 @@ fn follow_others(
             continue;
         };
         if pose.time_ms != 0 && (pose.is_changed() || motion.is_added()) {
-            motion.push(pose.time_ms, now, pose.view());
+            motion.push(pose.time_ms, now, pose.view(&origin));
         }
         if let Some(view) = motion.sample(now) {
             commands.entity(entity).insert(Shown(view));

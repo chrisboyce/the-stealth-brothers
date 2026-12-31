@@ -6,11 +6,12 @@ use crate::menu::Menu;
 use crate::player::{FirstPerson, Offer, Options, Prompt};
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
-use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, WorldTime, route};
-use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, WorldTime, route};
+use tsb_sim::depot::{Alarm, Depot, Site};
 use tsb_sim::fight::{Arms, Gun, Life};
 use tsb_sim::guards::{Guard, GuardShot, Mood, POSTED};
-use tsb_sim::{Fired, MySeat, Seat, Wheels};
+use tsb_sim::land::{SECTION, section_start, split};
+use tsb_sim::{Fired, Land, MySeat, Seat, Wheels, course};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn)
@@ -208,23 +209,28 @@ fn base(
     net: Res<Net>,
     menu: Res<Menu>,
     view: Res<MyView>,
-    depot: Query<&Depot>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    depots: Query<(&Depot, &Site)>,
     guards: Query<&Guard>,
     lives: Query<(&Player, &Life, Has<LocalPlayer>)>,
     mut texts: Query<(&mut Text, &mut TextColor), With<Base>>,
 ) {
     let mut lines = Vec::new();
     let mut colour = Color::WHITE;
-    if let Ok(depot) = depot.single()
-        && net.phase().in_game()
-        && !menu.is_open()
-        && depot::is_here(view.0.position)
-    {
-        let up = guards.iter().filter(|g| g.mood != Mood::Dead).count();
-        let looking = guards.iter().any(|g| g.mood == Mood::Curious);
-        let seen = guards.iter().any(|g| g.mood == Mood::Fighting);
-        let running = guards.iter().any(|g| g.mood == Mood::Alarm);
-        let coming = guards.iter().any(|g| g.mood == Mood::Riding);
+    let here = view.0.position;
+    let playing = net.phase().in_game() && !menu.is_open();
+    let base = depots.iter().find(|d| playing && d.1.is_near(here));
+    if base.is_none() && playing && !course::is_here(here) {
+        lines.push(next_base(&land, &origin, view.0));
+    }
+    if let Some((depot, _)) = base {
+        let guards = || guards.iter().filter(|g| g.base() == depot.slot);
+        let up = guards().filter(|g| g.mood != Mood::Dead).count();
+        let looking = guards().any(|g| g.mood == Mood::Curious);
+        let seen = guards().any(|g| g.mood == Mood::Fighting);
+        let running = guards().any(|g| g.mood == Mood::Alarm);
+        let coming = guards().any(|g| g.mood == Mood::Riding);
         let state = match () {
             _ if depot.cleared => "Base cleared!",
             _ if coming => "The alarm is ringing: a truck is coming up the road",
@@ -267,6 +273,40 @@ fn base(
     for (mut old, mut old_colour) in &mut texts {
         old.set_if_neq(Text(text.clone()));
         old_colour.set_if_neq(TextColor(colour));
+    }
+}
+
+/// How far it is to the next base, the way the player looks.
+fn next_base(land: &Land, origin: &Origin, view: tsb_net::View) -> String {
+    let along = origin.along(view.position.x);
+    let forwards = (Quat::from_rotation_y(view.yaw) * Vec3::NEG_Z).x > 0.0;
+    // Where the road to it leaves the highway.
+    let next = (0..12).find_map(|i| {
+        let k = split(along).0 + if forwards { i } else { -i };
+        let turn = section_start(k)
+            + if forwards {
+                16.0
+            } else {
+                f64::from(SECTION) - 16.0
+            };
+        let left = if forwards { turn - along } else { along - turn };
+        let site = land.site(k, origin).filter(|_| left > 0.0)?;
+        let side = if site.turned == forwards {
+            "right"
+        } else {
+            "left"
+        };
+        Some((left, side))
+    });
+    match next {
+        Some((left, side)) if left >= 950.0 => {
+            format!("Fuel depot in {:.1} km, on the {side}", left / 1000.0)
+        }
+        Some((left, side)) => {
+            let left = ((left / 50.0).ceil() * 50.0) as u32;
+            format!("Fuel depot: turn {side} in {left} m")
+        }
+        None => String::new(),
     }
 }
 
@@ -401,8 +441,8 @@ fn guide(
         (None, _) if prompt.stab => "R1  Knife".into(),
         (None, Some(Offer::Seat(_, Seat::Driver))) => "X  Drive".into(),
         (None, Some(Offer::Seat(_, Seat::Gunner))) => "X  Take the gun".into(),
-        (None, Some(Offer::CutAlarm)) => hold("Cut the alarm"),
-        (None, Some(Offer::Stash(_))) => hold("Open the stash"),
+        (None, Some(Offer::CutAlarm(_))) => hold("Cut the alarm"),
+        (None, Some(Offer::Stash(..))) => hold("Open the stash"),
         (None, Some(Offer::Revive(_))) => hold("Help your friend up"),
         (None, None) if since.1 < 25.0 => "Left stick  Walk, click to run     Right stick  Look\n\
              R2  Shoot     L2  Aim     Y  Other gun     X  Reload     R1  Knife\n\
@@ -488,6 +528,9 @@ fn update(
     update: Res<crate::update::Update>,
     net: Res<Net>,
     world: Res<WorldTime>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    view: Res<MyView>,
     mut hud: Query<&mut Text, With<HudText>>,
 ) {
     let fps = diagnostics
@@ -511,6 +554,10 @@ fn update(
         update.describe(),
         perf.describe(),
     );
+    if net.phase().in_game() {
+        let along = origin.along(view.0.position.x) / 1000.0;
+        s += &format!("map {}  at {along:.1} km\n", land.seed);
+    }
     s += &describe_net(&net, world.0);
     if gamepads.is_empty() {
         s += "no gamepad\n";

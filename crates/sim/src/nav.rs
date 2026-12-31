@@ -25,7 +25,7 @@ impl Default for Nav {
             .filter(|s| s.at.y - s.size.y / 2.0 < 1.5 && s.at.y + s.size.y / 2.0 > 0.4)
             .map(|s| {
                 let half = s.size.xz() / 2.0 + ROOM;
-                Rect::from_center_half_size(depot::on_plan(s.at), half)
+                Rect::from_center_half_size(Vec2::new(s.at.x, -s.at.z), half)
             })
             .chain([Rect::new(107.5, 113.0, 121.5, 125.0)])
             .collect();

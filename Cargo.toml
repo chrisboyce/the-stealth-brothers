@@ -16,6 +16,8 @@ aeronet_iroh = "0.22"
 aeronet_replicon = { version = "0.22", features = ["client", "server"] }
 aeronet_transport = "0.22"
 avian3d = "0.8"
+# The part of avian3d that draws bodies between two physics steps.
+bevy_transform_interpolation = "0.6"
 bevy_replicon = "0.45"
 iroh = "1.7"
 iroh-mdns-address-lookup = "0.6"

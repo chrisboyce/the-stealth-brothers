@@ -8175,6 +8175,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_replicon",
+ "bevy_transform_interpolation",
  "serde",
  "tsb-net",
 ]

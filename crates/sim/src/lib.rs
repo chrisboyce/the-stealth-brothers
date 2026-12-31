@@ -1,5 +1,5 @@
 //! Gameplay rules; runs headless (PLAN.md section 8): the driving course and
-//! the cars of M3, and the first base of M4.
+//! the cars of M3, the first base of M4, and the endless highway of M5.
 
 // Bevy systems and queries are long by nature.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -10,12 +10,15 @@ pub mod course;
 pub mod depot;
 pub mod fight;
 pub mod fleet;
+pub mod ground;
 pub mod guards;
+pub mod land;
 mod nav;
 pub mod range;
 
 pub use car::{Assist, Wheels};
 pub use fleet::{Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay};
+pub use ground::{Ground, Land};
 pub use range::{Fired, ShotSeen, Targets};
 
 use avian3d::prelude::*;
@@ -46,6 +49,7 @@ impl Plugin for SimPlugin {
             .insert_resource(Time::<Fixed>::from_hz(STEPS))
             .add_systems(Startup, course::spawn_colliders)
             .add_plugins((
+                ground::plugin,
                 fleet::plugin,
                 range::plugin,
                 depot::plugin,
@@ -66,5 +70,7 @@ pub fn add_headless_basics(app: &mut App) {
 
 #[cfg(test)]
 mod depot_tests;
+#[cfg(test)]
+mod highway_tests;
 #[cfg(test)]
 mod tests;

@@ -262,14 +262,39 @@ impl Drop for Turn {
 
 /// Two games on a bad link: the host is player 0, the guest player 1. Runs in
 /// real time, at 60 frames a second.
-struct Two {
+pub(crate) struct Two {
     pair: Pair,
     next: Instant,
     _turn: Turn,
 }
 
 impl Two {
+    /// On the driving course.
     fn new(seed: u64) -> Self {
+        let mut two = Self::on_map(seed, 1);
+        two.until(|t| (0..2).all(|i| t.cars(i).len() == 2));
+        two
+    }
+
+    /// At the first depot, on this side of the highway.
+    fn at_depot(seed: u64, turned: bool) -> Self {
+        let mut two = Self::on_map(seed, crate::depot_tests::map_with(turned));
+        for _ in 0..2 {
+            for i in 0..2 {
+                two.stand(i, depot::OVERWATCH, 1.1, depot::TOWER, 5.0);
+            }
+            for _ in 0..20 {
+                two.step();
+            }
+        }
+        // The depot's, and perhaps some along the road.
+        two.until(|t| {
+            (0..2).all(|i| t.cars(i).len() >= 3 && t.guards(i).len() == usize::from(guards::POSTED))
+        });
+        two
+    }
+
+    pub(crate) fn on_map(seed: u64, map: u32) -> Self {
         let _turn = Turn::wait(true);
         let mut pair = Pair::new(seed, |app| {
             app.add_plugins(MinimalPlugins);
@@ -277,6 +302,7 @@ impl Two {
         });
         pair.host.add_plugins(SimPlugin);
         pair.guest.add_plugins(SimPlugin);
+        pair.host.insert_resource(ground::NextMap(Some(map)));
         pair.connect();
         let mut two = Self {
             pair,
@@ -286,24 +312,25 @@ impl Two {
         two.until(|t| {
             [0, 1].into_iter().all(|i| {
                 let in_game = t.app(i).world().resource::<Net>().phase().in_game();
-                in_game && t.cars(i).len() == 5
+                let world = t.app(i).world_mut();
+                in_game && world.query::<&ground::Map>().iter(world).count() == 1
             })
         });
         two
     }
 
-    fn app(&mut self, i: usize) -> &mut App {
+    pub(crate) fn app(&mut self, i: usize) -> &mut App {
         [&mut self.pair.host, &mut self.pair.guest][i]
     }
 
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         self.next += Duration::from_secs_f64(1.0 / 60.0);
         std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
         self.pair.update();
     }
 
     #[track_caller]
-    fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+    pub(crate) fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");
@@ -312,7 +339,7 @@ impl Two {
     }
 
     /// The cars as drawn by device `i`, with their speeds.
-    fn cars(&mut self, i: usize) -> Vec<(Car, Transform, Vec3)> {
+    pub(crate) fn cars(&mut self, i: usize) -> Vec<(Car, Transform, Vec3)> {
         let world = self.app(i).world_mut();
         let mut cars: Vec<_> = world
             .query::<(&Car, &Transform, &LinearVelocity)>()
@@ -323,14 +350,29 @@ impl Two {
         cars
     }
 
-    fn take(&mut self, i: usize, car: u8, seat: Seat) {
+    fn car(&mut self, i: usize, id: u8) -> (Car, Transform, Vec3) {
+        *self.cars(i).iter().find(|c| c.0.id == id).unwrap()
+    }
+
+    /// The number of the depot's car that looks like this.
+    fn id(&mut self, look: u8) -> u8 {
+        self.cars(0).iter().find(|c| c.0.look == look).unwrap().0.id
+    }
+
+    fn site(&mut self, i: usize) -> depot::Site {
+        let world = self.app(i).world();
+        let origin = world.resource::<tsb_net::Origin>();
+        world.resource::<Land>().site(2, origin).unwrap()
+    }
+
+    pub(crate) fn take(&mut self, i: usize, car: u8, seat: Seat) {
         self.app(i)
             .world_mut()
             .write_message(SeatRequest::Take { car, seat });
         self.until(|t| {
             [0, 1]
                 .iter()
-                .all(|d| t.cars(*d)[usize::from(car)].0.seat(seat) == Some(i as u8))
+                .all(|d| t.car(*d, car).0.seat(seat) == Some(i as u8))
         });
     }
 
@@ -774,8 +816,10 @@ impl Two {
         *lives.iter(world).find(|l| l.0.id == who).unwrap().1
     }
 
-    fn stand(&mut self, i: usize, at: Vec2, eye: f32, look_at: Vec3) {
-        let position = depot::on_ground(at) + Vec3::Y * eye;
+    fn stand(&mut self, i: usize, at: Vec2, eye: f32, look_at: Vec2, up: f32) {
+        let site = self.site(i);
+        let position = site.on_ground(at) + Vec3::Y * eye;
+        let look_at = site.place(look_at, up);
         let look = Transform::from_translation(position).looking_at(look_at, Vec3::Y);
         let (yaw, pitch, _) = look.rotation.to_euler(EulerRot::YXZ);
         self.app(i).world_mut().resource_mut::<MyView>().0 = View {
@@ -788,16 +832,13 @@ impl Two {
 
 #[test]
 fn both_see_the_same_fight() {
-    let mut two = Two::new(11);
+    let mut two = Two::at_depot(11, false);
     let safe = depot::OVERWATCH;
-    for i in 0..2 {
-        two.stand(i, safe, 1.1, depot::place(depot::TOWER, 5.0));
-    }
-    two.until(|t| (0..2).all(|i| t.guards(i).len() == usize::from(guards::POSTED)));
 
     // The guest shoots the man in the tower.
     let at = two.guards(1)[usize::from(guards::TOWER)].1;
-    two.stand(1, safe, 1.1, at + Vec3::Y * 1.62);
+    let at_plan = two.site(1).on_plan(at);
+    two.stand(1, safe, 1.1, at_plan, at.y + 1.62);
     two.app(1).world_mut().resource_mut::<Arms>().held = Gun::Rifle;
     two.app(1).world_mut().resource_mut::<range::Trigger>().0 = true;
     two.until(|t| (0..2).all(|i| t.guards(i)[usize::from(guards::TOWER)].0.mood == Mood::Dead));
@@ -805,12 +846,14 @@ fn both_see_the_same_fight() {
     assert!(!two.depot(0).loud, "the rifle is quiet");
 
     // No truck this time.
-    two.app(1).world_mut().write_message(Act::CutAlarm);
+    two.app(1)
+        .world_mut()
+        .write_message(Act::CutAlarm { base: 0 });
     two.until(|t| (0..2).all(|i| t.depot(i).alarm == depot::Alarm::Cut));
 
     // Then the guest walks in, is shot down, and the host helps them up.
     let yard = Vec2::new(75.0, 104.0);
-    two.stand(1, yard, 1.7, depot::place(depot::ALARM, 1.0));
+    two.stand(1, yard, 1.7, depot::ALARM, 1.0);
     two.until(|t| (0..2).all(|i| t.life(i, 1).down));
     assert!(two.depot(1).loud);
     assert!(!two.life(0, 0).down);
@@ -823,7 +866,7 @@ fn both_see_the_same_fight() {
         });
     }
     two.until(|t| t.guards(1).iter().all(|g| g.0.mood == Mood::Dead));
-    two.stand(0, yard + Vec2::X, 1.7, depot::place(yard, 0.5));
+    two.stand(0, yard + Vec2::X, 1.7, yard, 0.5);
     for _ in 0..30 {
         two.step();
     }
@@ -837,7 +880,7 @@ fn both_see_the_same_fight() {
         (0..2).all(|i| {
             let new = t.depot(i).round == 1 && !t.depot(i).loud;
             let guards = t.guards(i);
-            new && t.cars(i).len() == 5
+            new && t.cars(i).len() >= 3
                 && guards.len() == usize::from(guards::POSTED)
                 && guards.iter().all(|g| g.0.mood != Mood::Dead)
         })
@@ -846,29 +889,25 @@ fn both_see_the_same_fight() {
 
 #[test]
 fn the_guest_can_ram_the_gate() {
-    let mut two = Two::new(12);
-    for i in 0..2 {
-        two.stand(i, depot::OVERWATCH, 1.1, depot::place(depot::TOWER, 5.0));
-    }
-    two.take(1, depot::JEEP, Seat::Driver);
-    two.take(0, depot::JEEP, Seat::Gunner);
+    let mut two = Two::at_depot(12, true);
+    let jeep = two.id(depot::JEEP);
+    two.take(1, jeep, Seat::Driver);
+    two.take(0, jeep, Seat::Gunner);
     // On the road, with a run at the gate.
-    let turn = Transform::default()
-        .looking_to(Vec3::NEG_Z, Vec3::Y)
-        .rotation;
+    let site = two.site(0);
+    assert_eq!(site, two.site(1));
     two.put(
-        depot::JEEP,
-        depot::on_ground(Vec2::new(75.0, 60.0)) + Vec3::Y,
-        turn,
+        jeep,
+        site.on_ground(Vec2::new(75.0, 60.0)) + Vec3::Y,
+        Quat::from_rotation_y(site.yaw(0.0)),
     );
     let mut slowest = f32::MAX;
-    let jeep = usize::from(depot::JEEP);
     let start = Instant::now();
     loop {
         two.hands(1, gas(1.0));
         two.step();
-        let (_, at, velocity) = two.cars(1)[jeep];
-        let y = depot::on_plan(at.translation).y;
+        let (_, at, velocity) = two.car(1, jeep);
+        let y = site.on_plan(at.translation).y;
         if y > 86.0 {
             slowest = slowest.min(velocity.length());
         }
@@ -881,7 +920,7 @@ fn the_guest_can_ram_the_gate() {
     assert!(slowest > 6.0, "the gate must not stop the guest");
     two.until(|t| {
         (0..2).all(|i| {
-            let y = depot::on_plan(t.cars(i)[jeep].1.translation).y;
+            let y = site.on_plan(t.car(i, jeep).1.translation).y;
             t.depot(i).gate_down && y > 98.0
         })
     });
@@ -901,5 +940,5 @@ fn parked_cars_cause_little_traffic() {
         told.extend(cars.iter(world).map(|c| (c.0.id, c.1.time_ms)));
     }
     println!("{} updates in a second", told.len());
-    assert!((30..=65).contains(&told.len()), "{}", told.len());
+    assert!((14..=26).contains(&told.len()), "{}", told.len());
 }

@@ -45,7 +45,7 @@ impl PerfSettings {
 
     pub fn describe(&self) -> String {
         format!(
-            "vsync {}  shadows {}  msaa {}x (D-pad left, right)",
+            "vsync {}  shadows {}  msaa {}x",
             if self.vsync { "on" } else { "off" },
             if self.shadows() { "on" } else { "off" },
             self.msaa().samples(),

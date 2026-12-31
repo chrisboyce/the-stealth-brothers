@@ -6,14 +6,22 @@ use crate::menu::Menu;
 use crate::model;
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use tsb_net::{LocalPlayer, MyView, Net, Phase, Player, Shown, View};
+use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, Shift, Shifting, Shown, View};
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
-use tsb_sim::depot::{self, Alarm, Depot};
+use tsb_sim::depot::{self, Alarm, Depot, Site};
 use tsb_sim::fight::{self, Act, Arms, Gun, Life, Slash};
 use tsb_sim::fleet::CarSystems;
+use tsb_sim::ground::Map;
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::Trigger;
-use tsb_sim::{Assist, Car, DriverInput, Fired, Layer, MySeat, Seat, SeatRequest, Wheels};
+use tsb_sim::{
+    Assist, Car, DriverInput, Fired, Ground, Land, Layer, MySeat, Seat, SeatRequest, Wheels, course,
+};
+
+/// Along the road, towards +X.
+const AHEAD: f32 = -std::f32::consts::FRAC_PI_2;
+/// A guest who cannot find the host after this long starts alone.
+const GIVE_UP: f32 = 6.0;
 
 const WALK_SPEED: f32 = 5.0;
 const CROUCH_SPEED: f32 = 2.4;
@@ -50,11 +58,23 @@ pub fn plugin(app: &mut App) {
         .add_message::<GoTo>()
         .add_systems(Startup, spawn)
         .add_systems(
+            Shifting,
+            |by: Res<Shift>, mut all: Query<&mut FirstPerson>| {
+                for mut fp in &mut all {
+                    fp.feet += by.0;
+                    if let Some((feet, _)) = &mut fp.waiting {
+                        *feet += by.0;
+                    }
+                }
+            },
+        )
+        .add_systems(
             Update,
             (
                 enter_game,
                 change_seats,
                 go_to,
+                find_friend,
                 buttons,
                 fight_buttons,
                 pedals,
@@ -81,8 +101,9 @@ pub struct Options {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
     Seat(u8, Seat),
-    CutAlarm,
-    Stash(u8),
+    /// With the number of the base.
+    CutAlarm(u8),
+    Stash(u8, u8),
     Revive(u8),
 }
 
@@ -91,8 +112,8 @@ impl Offer {
     fn takes(self) -> f32 {
         match self {
             Offer::Seat(..) => 0.0,
-            Offer::CutAlarm => 1.3,
-            Offer::Stash(_) => 0.9,
+            Offer::CutAlarm(_) => 1.3,
+            Offer::Stash(..) => 0.9,
             Offer::Revive(_) => 2.5,
         }
     }
@@ -114,8 +135,10 @@ pub struct GoTo(pub Place);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-    Depot,
+    /// Where the highway begins.
+    Highway,
     Course,
+    Friend,
 }
 
 /// The local player's body and view. Yaw and pitch are kept apart so that the
@@ -140,16 +163,19 @@ pub struct FirstPerson {
     grounded: bool,
     /// Metres walked, for the swing of the hands.
     walked: f32,
-    /// Put here as soon as out of the car.
-    waiting: Option<Vec3>,
+    /// Put here, looking this way, as soon as out of the car.
+    waiting: Option<(Vec3, f32)>,
+    /// On the way to the other player, for this many seconds.
+    seeks: Option<f32>,
     /// For pictures: as if the zoom button was held.
     pub force_zoom: bool,
 }
 
 impl FirstPerson {
-    fn at(feet: Vec3) -> Self {
+    fn at(feet: Vec3, yaw: f32) -> Self {
         Self {
             feet,
+            yaw,
             eyes: EYE_HEIGHT,
             ..default()
         }
@@ -172,7 +198,8 @@ impl FirstPerson {
     }
 }
 
-fn spawn(mut commands: Commands) {
+fn spawn(mut commands: Commands, land: Res<Land>, origin: Res<Origin>) {
+    let start = land.start(0, &origin);
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
@@ -185,8 +212,8 @@ fn spawn(mut commands: Commands) {
             falloff: FogFalloff::ExponentialSquared { density: 0.0042 },
             ..default()
         },
-        Transform::from_translation(depot::start(0) + Vec3::Y * EYE_HEIGHT),
-        FirstPerson::at(depot::start(0)),
+        Transform::from_translation(start + Vec3::Y * EYE_HEIGHT),
+        FirstPerson::at(start, AHEAD),
     ));
 }
 
@@ -207,6 +234,8 @@ fn enter_game(
     me: Query<&Player, Added<LocalPlayer>>,
     mut last: Local<Option<Phase>>,
     mut reconnected: Local<bool>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     mut players: Query<&mut FirstPerson>,
 ) {
     let phase = net.phase();
@@ -220,7 +249,9 @@ fn enter_game(
         return;
     }
     for mut fp in &mut players {
-        *fp = FirstPerson::at(depot::start(me.id));
+        *fp = FirstPerson::at(land.start(me.id, &origin), AHEAD);
+        // A guest starts where the host is.
+        fp.seeks = (me.id != 0).then_some(0.0);
     }
 }
 
@@ -232,6 +263,9 @@ fn go_to(
     mut last: Local<Option<u8>>,
     mut arms: ResMut<Arms>,
     mut requests: MessageWriter<SeatRequest>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    sites: Query<&Site>,
     mut players: Query<&mut FirstPerson>,
 ) {
     let wish = wishes.read().last().copied();
@@ -244,9 +278,25 @@ fn go_to(
     };
     let again = last.replace(life.again).is_some_and(|l| l != life.again);
     let place = match wish {
-        _ if again => Some(depot::start(me.id)),
-        Some(GoTo(Place::Depot)) => Some(depot::start(me.id)),
-        Some(GoTo(Place::Course)) => Some(start_position(me.id)),
+        _ if again => {
+            let here = fp.feet;
+            let base = sites.iter().find(|s| s.is_near(here));
+            Some(match base {
+                Some(site) => (site.start(me.id), site.yaw(0.0)),
+                None => (land.beside_road(origin.along(here.x), &origin), AHEAD),
+            })
+        }
+        Some(GoTo(Place::Highway)) => Some((land.start(me.id, &origin), AHEAD)),
+        Some(GoTo(Place::Course)) => {
+            Some((start_position(me.id) + Vec3::X * origin.local(0.0), 0.0))
+        }
+        Some(GoTo(Place::Friend)) => {
+            fp.seeks = Some(0.0);
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            None
+        }
         None => None,
     };
     if let Some(place) = place {
@@ -259,10 +309,64 @@ fn go_to(
         *arms = default();
     }
     if seat.0.is_none()
-        && let Some(place) = fp.waiting.take()
+        && let Some((place, yaw)) = fp.waiting.take()
     {
-        *fp = FirstPerson::at(place);
+        *fp = FirstPerson::at(place, yaw);
     }
+}
+
+/// Go to the other player: into their car, or beside them.
+fn find_friend(
+    time: Res<Time<Real>>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    maps: Query<&Map>,
+    seat: Res<MySeat>,
+    friends: Query<(&Player, &Shown), Without<LocalPlayer>>,
+    cars: Query<&Car>,
+    mut requests: MessageWriter<SeatRequest>,
+    mut players: Query<&mut FirstPerson>,
+) {
+    let Ok(mut fp) = players.single_mut() else {
+        return;
+    };
+    let Some(waited) = fp.seeks else { return };
+    let same_land = maps.single().is_ok_and(|m| m.0 == land.seed);
+    if seat.0.is_some() || !same_land {
+        return;
+    }
+    fp.seeks = Some(waited + time.delta_secs()).filter(|t| *t < GIVE_UP);
+    let Some((friend, shown)) = friends.iter().next() else {
+        return;
+    };
+    let at = shown.0.position;
+    // Close already, so that the ground there gets ready.
+    let ground = land.height(origin.along(at.x), at.z);
+    let height = if course::is_here(at) {
+        at.y - EYE_HEIGHT
+    } else {
+        ground
+    };
+    let feet = at.with_y(height.max(at.y - EYE_HEIGHT) + 0.05);
+    let car = cars.iter().find(|c| c.seat_of(friend.id).is_some());
+    if let Some(car) = car {
+        fp.feet = feet;
+        let free = [Seat::Gunner, Seat::Driver]
+            .into_iter()
+            .find(|s| car.seat(*s).is_none());
+        // Ask now and then, until the host has heard.
+        let ask = |t: f32| (t * 3.0) as i32;
+        if let Some(free) = free
+            && (waited == 0.0 || ask(waited) != ask(waited + time.delta_secs()))
+        {
+            requests.write(SeatRequest::Take {
+                car: car.id,
+                seat: free,
+            });
+        }
+        return;
+    }
+    *fp = FirstPerson::at(feet, shown.0.yaw);
 }
 
 /// Keep looking the same way when getting in and out.
@@ -274,6 +378,12 @@ fn change_seats(
     mut players: Query<(&mut FirstPerson, &Transform), Without<Car>>,
 ) {
     let now = seat.0.map(|(car, _, seat)| (car, seat));
+    if now.is_some()
+        && let Ok((mut fp, _)) = players.single_mut()
+        && fp.seeks.is_some()
+    {
+        fp.seeks = None;
+    }
     let before = std::mem::replace(&mut *last, now);
     if now == before {
         return;
@@ -329,7 +439,7 @@ fn buttons(
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
     cars: Query<(&Car, &Transform)>,
-    depot: Query<&Depot>,
+    depots: Query<(&Depot, &Site)>,
     lives: Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
     players: Query<&FirstPerson>,
     time: Res<Time>,
@@ -369,7 +479,7 @@ fn buttons(
             None => {
                 let feet = players.single().map_or(Vec3::ZERO, |fp| fp.feet);
                 if !lives.iter().any(|l| l.3 && l.1.down) {
-                    offer = nearest_use(feet, depot.single().ok(), &lives)
+                    offer = nearest_use(feet, &depots, &lives)
                         .or_else(|| nearest_seat(feet, &cars).map(|(c, s)| Offer::Seat(c, s)));
                 }
                 if pressed(GamepadButton::West) {
@@ -394,8 +504,8 @@ fn buttons(
         if held.1 >= 1.0 {
             *held = (None, 0.0);
             match what {
-                Offer::CutAlarm => acts.write(Act::CutAlarm),
-                Offer::Stash(i) => acts.write(Act::OpenStash(i)),
+                Offer::CutAlarm(base) => acts.write(Act::CutAlarm { base }),
+                Offer::Stash(base, stash) => acts.write(Act::OpenStash { base, stash }),
                 Offer::Revive(id) => acts.write(Act::Revive(id)),
                 Offer::Seat(..) => unreachable!("takes no time"),
             };
@@ -412,7 +522,7 @@ fn buttons(
 /// What can be used from here, the most urgent first.
 fn nearest_use(
     feet: Vec3,
-    depot: Option<&Depot>,
+    depots: &Query<(&Depot, &Site)>,
     lives: &Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
 ) -> Option<Offer> {
     let near = |at: Vec3| {
@@ -425,13 +535,13 @@ fn nearest_use(
     if let Some((friend, ..)) = friend {
         return Some(Offer::Revive(friend.id));
     }
-    let depot = depot?;
-    if depot.alarm == Alarm::Ready && near(depot::place(depot::ALARM, 0.0)) {
-        return Some(Offer::CutAlarm);
+    let (depot, site) = depots.iter().find(|d| d.1.distance(feet) < 1.0)?;
+    if depot.alarm == Alarm::Ready && near(site.place(depot::ALARM, 0.0)) {
+        return Some(Offer::CutAlarm(depot.slot));
     }
     (0..2)
-        .find(|i| !depot.opened[*i] && near(depot::place(depot::STASHES[*i], 0.0)))
-        .map(|i| Offer::Stash(i as u8))
+        .find(|i| !depot.opened[*i] && near(site.place(depot::STASHES[*i], 0.0)))
+        .map(|i| Offer::Stash(depot.slot, i as u8))
 }
 
 /// Swap guns, the knife, crouch, jump and run.
@@ -660,6 +770,9 @@ fn walk(
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
     body: MoveAndSlide,
+    ground: Ground,
+    land: Res<Land>,
+    origin: Res<Origin>,
     life: Query<&Life, With<LocalPlayer>>,
     mut players: Query<&mut FirstPerson>,
 ) {
@@ -673,6 +786,11 @@ fn walk(
     }
     let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car, Layer::Fence]);
     for mut fp in &mut players {
+        // Nothing to stand on yet, just after going somewhere.
+        if !ground.is_ready(fp.feet) {
+            fp.falling = 0.0;
+            continue;
+        }
         // Running ends when the stick is let go, or with a shot.
         let shooting = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3 || fp.zoom > 0.3;
         if stick.y < 0.3 || shooting {
@@ -736,7 +854,11 @@ fn walk(
             fp.grounded = true;
         }
         if feet.y < -40.0 {
-            feet = depot::start(0) + Vec3::Y;
+            feet = if course::is_here(feet) {
+                start_position(0)
+            } else {
+                land.beside_road(origin.along(feet.x), &origin) + Vec3::Y
+            };
         }
         if fp.grounded {
             fp.walked += (feet - fp.feet).with_y(0.0).length();
