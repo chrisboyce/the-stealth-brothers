@@ -419,7 +419,7 @@ How it works:
 - Not in yet: depots keep their desert ground in every biome, and there is no kind of base that belongs to a biome.
 
 - [x] The land is the same for both players, roads stay out of the sea and every biome has its own things (tests)
-- [ ] Frame times on both Decks, on a drive through all of it (`--pictures DIR highway` and `biome`)
+- [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures`, CDeck and ODeck, middle frame: highway at top speed 5.0 and 5.3 ms (99% under 7.7, a few single frames of 18 to 27), standing beside the road in a biome 4.5 to 5.2, depot 4.9 and 4.9, a jeep going through corn seen from inside the corn 7.8 and 5.9. The drive goes through mountains and farmland only; the coast was measured standing still
 - [ ] Holds 60 fps on both Decks (Chris)
 - [ ] Chris likes the biomes and the way they change, on the Deck
 - [ ] **[2 Decks]** Both see the same land, and the same things knocked over by either car
