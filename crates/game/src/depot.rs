@@ -416,6 +416,7 @@ fn make_hands(
                 for (gun, mesh) in [
                     (Gun::Auto, model::automatic(true)),
                     (Gun::Rifle, model::rifle(true)),
+                    (Gun::Pistol, model::pistol()),
                 ] {
                     c.spawn((
                         InHand(gun),
@@ -465,7 +466,7 @@ fn move_hands(
     *swing = (*swing - dt * 3.2).max(0.0);
     let Ok(eyes) = eyes.single() else { return };
     let life = me.single().ok().flatten();
-    let on_foot = seat.0.is_none() && life.is_some_and(|l| !l.down);
+    let on_foot = seat.0.is_none() && life.is_some();
     for (gun, mut at, mut visible) in &mut hands {
         let zoom = eyes.zoom();
         let held = gun.0 == arms.held;

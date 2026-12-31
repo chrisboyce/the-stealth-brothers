@@ -299,6 +299,7 @@ fn one_offs(
             Gun::Rifle => play(&sounds.quiet_shot, volume * 0.8, 0.9 + wobble),
             // Lighter than the one on the car.
             Gun::Auto => play(&sounds.shot, volume * 0.75, 1.25 + wobble),
+            Gun::Pistol => play(&sounds.shot, volume * 0.6, 1.5 + wobble),
             Gun::Car => play(&sounds.shot, volume, 0.95 + wobble),
         }
     }

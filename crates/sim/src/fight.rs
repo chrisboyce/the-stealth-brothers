@@ -39,6 +39,8 @@ pub enum Gun {
     #[default]
     Auto,
     Rifle,
+    /// For whoever is down.
+    Pistol,
 }
 
 impl Gun {
@@ -47,6 +49,7 @@ impl Gun {
             Gun::Car => 0,
             Gun::Auto => 30,
             Gun::Rifle => 5,
+            Gun::Pistol => 8,
         }
     }
 
@@ -56,6 +59,7 @@ impl Gun {
             Gun::Car => 0.0,
             Gun::Auto => 1.7,
             Gun::Rifle => 2.4,
+            Gun::Pistol => 1.5,
         }
     }
 
@@ -64,6 +68,7 @@ impl Gun {
             Gun::Car => 1.0 / crate::range::SHOTS_PER_SECOND,
             Gun::Auto => 0.095,
             Gun::Rifle => 0.95,
+            Gun::Pistol => 0.3,
         }
     }
 
@@ -71,6 +76,7 @@ impl Gun {
         match (self, head) {
             (Gun::Auto, false) => 30,
             (Gun::Car, false) => 50,
+            (Gun::Pistol, false) => 40,
             _ => DEADLY,
         }
     }
@@ -81,6 +87,7 @@ impl Gun {
             Gun::Car => 120.0,
             Gun::Auto => 60.0,
             Gun::Rifle => 14.0,
+            Gun::Pistol => 45.0,
         }
     }
 }
@@ -91,6 +98,9 @@ pub struct Arms {
     pub held: Gun,
     pub auto: u8,
     pub rifle: u8,
+    pub pistol: u8,
+    /// What to hold once up again.
+    before: Gun,
     /// Seconds left.
     pub reloading: f32,
     pub wait: f32,
@@ -104,6 +114,8 @@ impl Default for Arms {
             held: Gun::Auto,
             auto: Gun::Auto.rounds(),
             rifle: Gun::Rifle.rounds(),
+            pistol: Gun::Pistol.rounds(),
+            before: Gun::Auto,
             reloading: 0.0,
             wait: 0.0,
             shaky: 0.0,
@@ -115,6 +127,7 @@ impl Arms {
     pub fn left(&self) -> u8 {
         match self.held {
             Gun::Rifle => self.rifle,
+            Gun::Pistol => self.pistol,
             _ => self.auto,
         }
     }
@@ -122,6 +135,7 @@ impl Arms {
     fn left_mut(&mut self) -> &mut u8 {
         match self.held {
             Gun::Rifle => &mut self.rifle,
+            Gun::Pistol => &mut self.pistol,
             _ => &mut self.auto,
         }
     }
@@ -133,6 +147,21 @@ impl Arms {
         };
         self.reloading = 0.0;
         self.wait = 0.35;
+    }
+
+    /// Only the pistol while down, and never while up.
+    fn go_down(&mut self, down: bool) {
+        if down == (self.held == Gun::Pistol) {
+            return;
+        }
+        if down {
+            self.before = std::mem::replace(&mut self.held, Gun::Pistol);
+            self.pistol = Gun::Pistol.rounds();
+        } else {
+            self.held = self.before;
+        }
+        self.reloading = 0.0;
+        self.wait = 0.6;
     }
 
     pub fn reload(&mut self) {
@@ -320,7 +349,8 @@ fn shoot(
     let speed = (view.0.position - std::mem::replace(&mut *was, view.0.position)).length() / dt;
     let calm = if speed > 1.0 { 0.45 } else { 0.0 };
     next.shaky += (calm - next.shaky) * (1.0 - (-7.0 * dt).exp());
-    if seat.0.is_some() || !is_up(&me) {
+    next.go_down(!is_up(&me));
+    if seat.0.is_some() {
         next.reloading = 0.0;
         arms.set_if_neq(next);
         return;
@@ -339,6 +369,7 @@ fn shoot(
         let off = match next.held {
             // Exact while standing still.
             Gun::Rifle => ((next.shaky - 0.05) * 0.03).max(0.0),
+            Gun::Pistol => 0.006 + next.shaky * 0.02,
             _ => 0.004 + next.shaky * 0.03,
         };
         let look = Quat::from_euler(
@@ -380,7 +411,7 @@ impl Struck {
             Struck::Tank(tank) => Some(Act::HitTank {
                 tank,
                 harm: match gun {
-                    Gun::Auto => 9,
+                    Gun::Auto | Gun::Pistol => 9,
                     Gun::Rifle => 50,
                     Gun::Car => 20,
                 },

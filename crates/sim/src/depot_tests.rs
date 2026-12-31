@@ -410,9 +410,24 @@ fn being_shot_down_alone_starts_the_base_again() {
     let down = base.until(25.0, |b| b.life().down);
     println!("down after {down:.1} s in the open");
     assert!(down > 2.5, "no chance to react");
+    // Still good for a few shots.
+    let eye = base.0.world().resource::<MyView>().0.position;
+    let near = |g: &(Guard, Transform)| g.1.translation.distance(eye);
+    let up = base.guards().into_iter().filter(|g| g.0.mood != Mood::Dead);
+    let (guard, _) = up.min_by(|a, b| near(a).total_cmp(&near(b))).unwrap();
+    base.0.world_mut().resource_mut::<Trigger>().0 = true;
+    let shot = base.until(3.5, |b| {
+        let (now, at) = b.guard(guard.id);
+        b.aim(at.translation + Vec3::Y * 1.62);
+        now.mood == Mood::Dead
+    });
+    println!("shot one with the pistol after {shot:.1} s");
+    assert_eq!(base.0.world().resource::<Arms>().held, Gun::Pistol);
+    base.0.world_mut().resource_mut::<Trigger>().0 = false;
     base.until(8.0, |b| b.life().again == 1);
     base.run(0.3);
     assert_eq!(base.life().points, 100);
+    assert_eq!(base.0.world().resource::<Arms>().held, Gun::Auto);
     assert_eq!(base.depot().round, 1);
     assert!(!base.depot().loud);
     assert!(base.guards().iter().all(|g| g.0.mood != Mood::Dead));

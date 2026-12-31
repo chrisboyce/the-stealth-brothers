@@ -287,13 +287,17 @@ fn wounds(
         .any(|s| s.hit.is_some() && s.hit == me.map(|m| m.0.id));
     let life = me.map(|m| *m.1).unwrap_or_default();
     let playing = net.phase().in_game() && !menu.is_open();
-    let text = if !playing || life.down {
+    let text = if !playing {
         String::new()
     } else {
-        let mut s = format!("Health {}", life.points);
+        let mut s = match life.down {
+            true => "Down".to_owned(),
+            false => format!("Health {}", life.points),
+        };
         if seat.0.is_none() {
             let name = match arms.held {
                 Gun::Rifle => "Rifle",
+                Gun::Pistol => "Pistol",
                 _ => "Automatic",
             };
             s += &if arms.reloading > 0.0 {
@@ -387,7 +391,7 @@ fn guide(
         _ if let Some(life) = down => {
             if friends > 0 {
                 format!(
-                    "You are down\nYour friend can help you up, or you are back at the ridge in {} s",
+                    "You are down, but you still have your pistol\nYour friend can help you up, or you are back at the ridge in {} s",
                     life.points
                 )
             } else {
@@ -452,7 +456,7 @@ fn guide(
         // The scope has its own.
         (None, _) => {
             let scoped = arms.held == Gun::Rifle && eyes.single().is_ok_and(|e| e.zoom() > 0.7);
-            down.is_none() && !scoped
+            !scoped
         }
         _ => false,
     };

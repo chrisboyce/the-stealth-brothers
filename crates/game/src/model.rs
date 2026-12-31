@@ -459,6 +459,18 @@ pub fn rifle(in_hand: bool) -> Mesh {
     p.build()
 }
 
+/// Only ever in one's own hand.
+pub fn pistol() -> Mesh {
+    let mut p = Part::default();
+    p.cube(DARK, [0.035, 0.045, 0.22], [0.0, 0.0, -0.1]);
+    p.cube(STEEL, [0.03, 0.02, 0.2], [0.0, 0.03, -0.1]);
+    p.cube(DARK, [0.032, 0.12, 0.05], [0.0, -0.07, 0.0]);
+    p.cube(RED, [0.007, 0.02, 0.01], [0.0, 0.05, -0.19]);
+    p.cube(SKIN, [0.07, 0.09, 0.08], [0.0, -0.08, 0.02]);
+    p.bar(OLIVE_DARK, [0.0, -0.1, 0.05], [0.05, -0.26, 0.4], 0.045);
+    p.build()
+}
+
 pub fn knife() -> Mesh {
     let mut p = Part::default();
     p.cube(STEEL, [0.012, 0.04, 0.2], [0.0, 0.0, -0.16]);

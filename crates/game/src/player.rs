@@ -587,6 +587,7 @@ fn look(
             Gun::Car => 0.0,
             Gun::Auto => 0.005,
             Gun::Rifle => 0.02,
+            Gun::Pistol => 0.01,
         })
         .sum();
     for mut fp in &mut players {
