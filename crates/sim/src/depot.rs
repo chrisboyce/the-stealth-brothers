@@ -245,7 +245,22 @@ pub enum Kind {
     Garage,
     Blue,
     Red,
+    /// A container like the blue and the red one.
+    White,
     Crate,
+    /// Sacks on a pallet.
+    Pallet,
+    /// One or more barrels, as many as fit.
+    Barrels,
+    /// Lying along the road.
+    Pipes,
+    Tyres,
+    Sandbags,
+    /// Parked for good, nose towards the road.
+    Lorry,
+    Tanker,
+    Desk,
+    Shelf,
     /// Stops people and cars. Not bullets, and not looks.
     Fence,
     Gate,
@@ -303,6 +318,40 @@ pub fn solids() -> Vec<Solid> {
     add(Kind::Red, (55.5, 58.5), (117.0, 123.0), (0.0, 2.7));
     add(Kind::Crate, (69.5, 72.5), (119.5, 122.5), (0.0, 1.4));
     add(Kind::Crate, (61.0, 65.0), (108.0, 110.0), (0.0, 1.2));
+
+    // Things to hide behind. Nothing in the way of the guards' rounds, a car
+    // through the gate, over the bank or round the tanks, or the ridge's view
+    // of the yard.
+    // Along the west fence, and by the hole in it.
+    add(Kind::Lorry, (47.0, 49.4), (102.5, 110.0), (0.0, 2.6));
+    add(Kind::White, (46.2, 49.0), (121.0, 127.0), (0.0, 2.7));
+    add(Kind::Pallet, (50.6, 52.0), (115.4, 116.8), (0.0, 1.1));
+    add(Kind::Crate, (47.0, 48.4), (140.0, 141.4), (0.0, 1.2));
+    add(Kind::Barrels, (54.6, 56.4), (139.4, 140.6), (0.0, 0.95));
+    // In the yard.
+    add(Kind::Sandbags, (65.6, 69.2), (100.4, 101.2), (0.0, 1.0));
+    add(Kind::Crate, (66.4, 67.8), (108.6, 110.0), (0.0, 1.5));
+    add(Kind::Pipes, (65.6, 71.6), (116.0, 117.4), (0.0, 0.9));
+    add(Kind::Pallet, (61.5, 63.0), (113.0, 114.5), (0.0, 1.1));
+    add(Kind::Pallet, (63.4, 64.8), (113.3, 114.7), (0.0, 0.8));
+    add(Kind::Crate, (66.6, 68.9), (120.8, 123.1), (0.0, 1.8));
+    add(Kind::Barrels, (82.6, 84.4), (109.9, 111.1), (0.0, 0.95));
+    // Between the office and the garage, and round the garage.
+    add(Kind::Crate, (76.0, 78.0), (136.4, 138.4), (0.0, 1.8));
+    add(Kind::Pallet, (78.6, 80.0), (138.6, 140.0), (0.0, 1.1));
+    add(Kind::Barrels, (82.6, 84.4), (134.0, 135.2), (0.0, 0.95));
+    add(Kind::Tyres, (85.4, 86.6), (134.4, 135.6), (0.0, 1.1));
+    add(Kind::Desk, (86.0, 90.0), (141.0, 142.0), (0.0, 0.9));
+    add(Kind::Crate, (99.4, 101.0), (139.6, 141.6), (0.0, 1.1));
+    add(Kind::Pallet, (102.4, 103.8), (129.0, 130.4), (0.0, 1.1));
+    // In the office.
+    add(Kind::Desk, (69.0, 71.2), (136.4, 137.4), (0.0, 0.8));
+    add(Kind::Shelf, (64.0, 68.0), (139.1, 139.6), (0.0, 1.9));
+    // Outside, on either side of the way to the gate.
+    add(Kind::Tanker, (93.0, 95.4), (88.6, 95.8), (0.0, 2.8));
+    add(Kind::Concrete, (61.6, 64.6), (92.6, 93.1), (0.0, 0.9));
+    add(Kind::Concrete, (83.6, 86.6), (91.0, 91.5), (0.0, 0.9));
+    add(Kind::Concrete, (87.6, 90.6), (91.6, 92.1), (0.0, 0.9));
 
     let mut fence = |x, y| add(Kind::Fence, x, y, (-0.3, FENCE));
     let (low, high) = (YARD.min, YARD.max);

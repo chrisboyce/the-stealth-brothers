@@ -25,7 +25,7 @@ use tsb_sim::{
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 26] = [
+const SCRIPT: [(u32, &str, Scene); 28] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -78,6 +78,16 @@ const SCRIPT: [(u32, &str, Scene); 26] = [
         1500,
         "depot-9-yard",
         Scene::Stand((62.0, 114.0), (88.0, 118.0, 2.0), Hold::Auto),
+    ),
+    (
+        1520,
+        "depot-9b-west",
+        Scene::Stand((58.0, 101.0), (48.0, 126.0, 1.0), Hold::Auto),
+    ),
+    (
+        1540,
+        "depot-9c-garage",
+        Scene::Stand((80.0, 128.5), (88.0, 140.0, 1.0), Hold::Auto),
     ),
     (1590, "depot-10-boom", Scene::Boom),
     // The highway: at the start, then flat out, and from above.

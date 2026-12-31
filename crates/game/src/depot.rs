@@ -20,7 +20,9 @@ const SEEN: f32 = 480.0;
 const SEEN_KEEP: f32 = 560.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (setup, make_hands))
+    app.add_systems(Startup, setup)
+        // The camera is made during `Startup`.
+        .add_systems(PostStartup, make_hands)
         .add_systems(
             Update,
             (draw_depots, show_what_stands, dress_guards, pose_guards).chain(),
@@ -217,7 +219,130 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
         Kind::Garage => block("76836d"),
         Kind::Blue => block("44709a"),
         Kind::Red => block("a8553d"),
-        Kind::Crate => block("a9814b"),
+        Kind::White => block("c9c6b8"),
+        Kind::Crate => {
+            block("a9814b");
+            // A frame around it.
+            for side in [-1.0, 1.0] {
+                let up = Transform::from_xyz(0.0, side * (size.y / 2.0 - 0.09), 0.0);
+                let rim = Vec3::new(size.x + 0.05, 0.14, size.z + 0.05);
+                p.block(WOOD, rim, place * up);
+                for z in [-1.0, 1.0] {
+                    let x = side * (size.x / 2.0 - 0.07);
+                    let z = z * (size.z / 2.0 - 0.07);
+                    let post = Vec3::new(0.19, size.y - 0.05, 0.19);
+                    p.block(WOOD, post, place * Transform::from_xyz(x, 0.0, z));
+                }
+            }
+        }
+        Kind::Pallet => {
+            let foot = at - Vec3::Y * size.y / 2.0;
+            let boards = Vec3::new(size.x, 0.14, size.z);
+            p.block(WOOD, boards, on(foot, 0.0, 0.07, 0.0));
+            let rows = ((size.y - 0.14) / 0.3).round().max(1.0);
+            let tall = (size.y - 0.14) / rows;
+            for i in 0..rows as i32 {
+                let up = 0.14 + (i as f32 + 0.5) * tall;
+                // Every other layer lies across.
+                for s in [-0.25, 0.25] {
+                    let (x, z) = if i % 2 == 0 { (s, 0.0) } else { (0.0, s) };
+                    let sack = Vec3::new(
+                        if x == 0.0 { 0.96 } else { 0.47 } * size.x,
+                        tall * 0.94,
+                        if z == 0.0 { 0.96 } else { 0.47 } * size.z,
+                    );
+                    let colour = if i % 2 == 0 { "c4b48c" } else { "b8a67c" };
+                    p.block(colour, sack, on(foot, x * size.x, up, z * size.z));
+                }
+            }
+        }
+        Kind::Barrels => {
+            let wide = 0.6;
+            let count = (size.xz() / wide).floor().max(Vec2::ONE);
+            let gap = size.xz() / count;
+            for i in 0..(count.x * count.y) as i32 {
+                let (x, z) = (i % count.x as i32, i / count.x as i32);
+                let x = (x as f32 + 0.5) * gap.x - size.x / 2.0;
+                let z = (z as f32 + 0.5) * gap.y - size.z / 2.0;
+                let colour = ["44709a", "a8553d", "55613f"][(i % 3) as usize];
+                let r = wide / 2.0 - 0.01;
+                p.cone(colour, r, r, size.y, 10, on(at, x, 0.0, z));
+                for up in [-0.16, 0.16] {
+                    let ring = on(at, x, up * size.y, z);
+                    p.cone(DARK, r + 0.015, r + 0.015, 0.05, 10, ring);
+                }
+            }
+        }
+        Kind::Pipes => {
+            let r = size.z / 6.0;
+            let foot = at - Vec3::Y * size.y / 2.0;
+            for (row, n) in [3, 2, 1].into_iter().enumerate() {
+                for i in 0..n {
+                    let up = r + row as f32 * (size.y - 2.0 * r) / 2.0;
+                    let z = (i as f32 - (n - 1) as f32 / 2.0) * r * 2.0;
+                    let end = |s: f32| (foot + Vec3::new(s * size.x / 2.0, up, z)).to_array();
+                    let colour = if (row + i) % 2 == 0 { STEEL } else { "8d6f5c" };
+                    p.bar(colour, end(-1.0), end(1.0), r * 0.97);
+                }
+            }
+        }
+        Kind::Tyres => {
+            let n = 5;
+            let tall = size.y / n as f32;
+            for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                // One pile is lower.
+                for i in 0..if x + z > 1.0 { n - 2 } else { n } {
+                    let up = (i as f32 + 0.5) * tall - size.y / 2.0;
+                    let at = on(at, x * size.x / 4.0, up, z * size.z / 4.0);
+                    p.cone("26282a", size.x / 4.0, size.x / 4.2, tall * 0.88, 10, at);
+                }
+            }
+        }
+        Kind::Sandbags => {
+            let (rows, n) = (4, (size.x / 0.6).round() as i32);
+            let (long, tall) = (size.x / n as f32, size.y / rows as f32);
+            for row in 0..rows {
+                let odd = row % 2;
+                for i in 0..n - odd {
+                    let x = (i as f32 + 0.5 + odd as f32 / 2.0) * long - size.x / 2.0;
+                    let up = (row as f32 + 0.5) * tall - size.y / 2.0;
+                    let deep = size.z * (1.0 - 0.12 * row as f32);
+                    let colour = if (i + row) % 2 == 0 {
+                        "b39d6d"
+                    } else {
+                        "a48e60"
+                    };
+                    let bag = Vec3::new(long * 0.96, tall * 0.95, deep);
+                    p.block(colour, bag, on(at, x, up, 0.0));
+                }
+            }
+        }
+        Kind::Lorry | Kind::Tanker => lorry(p, kind, at, size),
+        Kind::Desk => {
+            let foot = at - Vec3::Y * size.y / 2.0;
+            let top = Vec3::new(size.x, 0.08, size.z);
+            p.block(WOOD, top, on(foot, 0.0, size.y - 0.04, 0.0));
+            for s in [-1.0, 1.0] {
+                let box_ = Vec3::new(0.5, size.y - 0.08, size.z * 0.9);
+                let x = s * (size.x / 2.0 - 0.27);
+                p.block(STEEL, box_, on(foot, x, box_.y / 2.0, 0.0));
+            }
+            // Nothing to see under it: a car cannot, so eyes cannot either.
+            let back = Vec3::new(size.x - 0.4, size.y - 0.1, 0.06);
+            p.block(DARK, back, on(foot, 0.0, back.y / 2.0, 0.0));
+        }
+        Kind::Shelf => {
+            block(STEEL);
+            for i in 0..3 {
+                let up = (i as f32 - 1.0) * size.y * 0.3;
+                for k in 0..5 {
+                    let x = (k as f32 - 2.0) * size.x * 0.19;
+                    let colour = ["a9814b", "44709a", "c9c6b8"][(i * 2 + k) as usize % 3];
+                    let thing = Vec3::new(size.x * 0.15, size.y * 0.2, 0.1);
+                    p.block(colour, thing, on(at, x, up, size.z / 2.0));
+                }
+            }
+        }
         Kind::Tower => block(WOOD),
         Kind::Concrete => block("b7b3a6"),
         Kind::Asphalt => block("55565a"),
@@ -269,6 +394,94 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                 let thick = if kind == Kind::Gate { 0.035 } else { 0.014 };
                 p.bar(wire, a.to_array(), b.to_array(), thick);
             }
+        }
+    }
+}
+
+/// Somewhere beside `at`.
+fn on(at: Vec3, x: f32, y: f32, z: f32) -> Transform {
+    Transform::from_translation(at + Vec3::new(x, y, z))
+}
+
+/// A big one that never moves. It faces the road, which is +Z here.
+fn lorry(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
+    let foot = at - Vec3::Y * size.y / 2.0;
+    let Vec3 {
+        x: wide,
+        y: tall,
+        z: long,
+    } = size;
+    let (cab, trim) = match kind {
+        Kind::Tanker => ("a8553d", "8c4532"),
+        _ => ("55704f", "435a3f"),
+    };
+    let front = long / 2.0;
+    p.block(
+        DARK,
+        Vec3::new(wide * 0.7, 0.3, long * 0.96),
+        on(foot, 0.0, 0.75, 0.0),
+    );
+    p.block(
+        cab,
+        Vec3::new(wide, 1.1, 1.9),
+        on(foot, 0.0, 1.15, front - 0.95),
+    );
+    p.block(
+        trim,
+        Vec3::new(wide * 0.94, 0.9, 1.3),
+        on(foot, 0.0, 2.1, front - 1.1),
+    );
+    p.block(
+        "2b3a42",
+        Vec3::new(wide * 0.84, 0.55, 0.1),
+        on(foot, 0.0, 2.1, front - 0.44),
+    );
+    p.block(
+        DARK,
+        Vec3::new(wide, 0.35, 0.15),
+        on(foot, 0.0, 0.7, front - 0.05),
+    );
+    for s in [-1.0, 1.0] {
+        p.block(
+            "fff1c2",
+            Vec3::new(0.3, 0.2, 0.06),
+            on(foot, s * wide * 0.36, 1.1, front),
+        );
+        for z in [front - 1.0, -front + 1.0, -front + 2.2] {
+            let out = |x: f32| (foot + Vec3::new(s * x, 0.5, z)).to_array();
+            p.bar(
+                "26282a",
+                out(wide / 2.0 - 0.36),
+                out(wide / 2.0 - 0.02),
+                0.5,
+            );
+            p.bar(STEEL, out(wide / 2.0 - 0.1), out(wide / 2.0), 0.22);
+        }
+    }
+    let bed = long - 2.2;
+    let middle = -front + bed / 2.0;
+    if kind == Kind::Tanker {
+        let end = |z: f32| (foot + Vec3::new(0.0, tall - 1.0, z)).to_array();
+        p.bar(WHITE, end(-front), end(-front + bed), 0.98);
+        for z in [0.2, 0.8] {
+            let z = -front + bed * z;
+            p.bar(RED, end(z - 0.12), end(z + 0.12), 1.0);
+        }
+    } else {
+        p.block(WOOD, Vec3::new(wide, 0.12, bed), on(foot, 0.0, 1.0, middle));
+        // A cover over the load.
+        p.block(
+            "7a7a58",
+            Vec3::new(wide, tall - 1.06, bed),
+            on(foot, 0.0, (tall + 1.06) / 2.0, middle),
+        );
+        for z in [-0.33, 0.0, 0.33] {
+            let rib = Vec3::new(wide + 0.04, tall - 1.0, 0.08);
+            p.block(
+                "66664a",
+                rib,
+                on(foot, 0.0, (tall + 1.0) / 2.0, middle + z * bed),
+            );
         }
     }
 }

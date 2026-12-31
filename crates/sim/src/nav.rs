@@ -180,4 +180,54 @@ mod tests {
             }
         }
     }
+
+    /// No two things in one place, except where a building's parts meet, and
+    /// nothing on the guards' rounds.
+    #[test]
+    fn things_stand_apart_and_out_of_the_way() {
+        let solids = depot::solids();
+        let props: Vec<_> = solids.iter().filter(|s| is_prop(s.kind)).collect();
+        assert!(props.len() > 25);
+        let foot = |s: &depot::Solid| {
+            Rect::from_center_size(Vec2::new(s.at.x, -s.at.z), s.size.xz() - 0.01)
+        };
+        for prop in &props {
+            for other in &solids {
+                let same = other.at == prop.at || other.at.y - other.size.y / 2.0 > 2.9;
+                let both = foot(prop).intersect(foot(other));
+                assert!(
+                    same || both.is_empty(),
+                    "{:?} at {} and {:?}",
+                    prop.kind,
+                    foot(prop).center(),
+                    other.kind
+                );
+            }
+        }
+        let nav = Nav::default();
+        for (round, _) in crate::guards::POSTS {
+            for (i, from) in round.iter().enumerate() {
+                let to = round[(i + 1) % round.len()];
+                assert!(nav.clear(*from, to), "{from} to {to}");
+            }
+        }
+    }
+
+    fn is_prop(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::White
+                | Kind::Crate
+                | Kind::Pallet
+                | Kind::Barrels
+                | Kind::Pipes
+                | Kind::Tyres
+                | Kind::Sandbags
+                | Kind::Lorry
+                | Kind::Tanker
+                | Kind::Desk
+                | Kind::Shelf
+                | Kind::Concrete
+        )
+    }
 }

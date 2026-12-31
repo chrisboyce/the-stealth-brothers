@@ -43,7 +43,7 @@ const BULLET: f32 = 8.0;
 
 pub const TOWER: u8 = 1;
 /// The guards of the base; those on the truck come after them.
-const POSTS: [(&[Vec2], f32); 6] = [
+pub(crate) const POSTS: [(&[Vec2], f32); 6] = [
     (&[Vec2::new(69.0, 95.5)], PI),
     (&[depot::TOWER], PI),
     (
