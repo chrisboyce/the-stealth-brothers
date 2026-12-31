@@ -29,6 +29,7 @@ use tsb_sim::depot::{self, Depot, Site};
 use tsb_sim::fight::{Arms, Gun, Life};
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::{Aim, BOARD, Struck, TargetPlaces, Trigger};
+use tsb_sim::traffic::Honk;
 use tsb_sim::{
     Car, DriverInput, Land, MySeat, Seat, SeatRequest, SendDelay, SimPlugin, Targets, autopilot,
     fleet,
@@ -211,6 +212,8 @@ fn drive(
     origin: Res<Origin>,
     cars: Query<(Entity, &Car, &Transform, &avian3d::prelude::LinearVelocity)>,
     mut back_off: Local<f32>,
+    mut honked: Local<f32>,
+    mut honks: MessageWriter<Honk>,
     mut input: ResMut<DriverInput>,
 ) {
     input.0 = Pedals::default();
@@ -226,6 +229,11 @@ fn drive(
         }
         Habit::Road if car.gunner.is_some() => {
             input.0 = autopilot::follow_highway(&land, &origin, at, velocity.0, true, 45.0);
+            // It does not overtake, but everybody makes way.
+            if time.elapsed_secs() > *honked {
+                *honked = time.elapsed_secs() + 0.8;
+                honks.write(Honk);
+            }
         }
         Habit::Ram => {
             let Some((_, _, other, speed)) =

@@ -11,7 +11,7 @@ use tsb_sim::depot::{Alarm, Depot, Site};
 use tsb_sim::fight::{Arms, Gun, Life};
 use tsb_sim::guards::{Guard, GuardShot, Mood, POSTED};
 use tsb_sim::land::{SECTION, section_start, split};
-use tsb_sim::{Fired, Land, MySeat, Seat, Wheels, course};
+use tsb_sim::{Car, Fired, Land, MySeat, Seat, Wheels, course};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn)
@@ -334,7 +334,7 @@ fn wounds(
             true => "Down".to_owned(),
             false => format!("Health {}", life.points),
         };
-        if seat.0.is_none() {
+        if seat.0.is_none() || seat.rides_along() {
             let name = match arms.held {
                 Gun::Rifle => "Rifle",
                 Gun::Pistol => "Pistol",
@@ -373,7 +373,7 @@ fn scope(
     eyes: Query<&FirstPerson>,
     mut scope: Query<&mut Visibility, With<Scope>>,
 ) {
-    let on = seat.0.is_none()
+    let on = (seat.0.is_none() || seat.rides_along())
         && arms.held == Gun::Rifle
         && !menu.is_open()
         && eyes.single().is_ok_and(|e| e.zoom() > 0.7);
@@ -394,7 +394,7 @@ fn guide(
     prompt: Res<Prompt>,
     options: Res<Options>,
     time: Res<Time<Real>>,
-    cars: Query<&Wheels>,
+    cars: Query<(&Car, &Wheels)>,
     lives: Query<(&Life, Has<LocalPlayer>)>,
     arms: Res<Arms>,
     eyes: Query<&FirstPerson>,
@@ -439,8 +439,20 @@ fn guide(
             }
         }
         (None, _) if prompt.stab => "R1  Knife".into(),
-        (None, Some(Offer::Seat(_, Seat::Driver))) => "X  Drive".into(),
-        (None, Some(Offer::Seat(_, Seat::Gunner))) => "X  Take the gun".into(),
+        (None, Some(Offer::Seat(id, seat))) => {
+            let car = cars.iter().find(|c| c.0.id == id).map(|c| c.0);
+            match (seat, car.map(|c| (c.ride(), c.stranger))) {
+                (Seat::Driver, Some((ride, true))) => format!("X  Borrow the {}", ride.name),
+                (Seat::Driver, Some((ride, _))) if !ride.armed => {
+                    format!("X  Drive the {}", ride.name)
+                }
+                (Seat::Driver, _) => "X  Drive".into(),
+                (Seat::Gunner, Some((ride, _))) if !ride.armed => {
+                    format!("X  Climb on the {}", ride.name)
+                }
+                (Seat::Gunner, _) => "X  Take the gun".into(),
+            }
+        }
         (None, Some(Offer::CutAlarm(_))) => hold("Cut the alarm"),
         (None, Some(Offer::Stash(..))) => hold("Open the stash"),
         (None, Some(Offer::Revive(_))) => hold("Help your friend up"),
@@ -451,9 +463,13 @@ fn guide(
         (None, None) => String::new(),
         (Some(Seat::Driver), _) => {
             let shares = car.is_some_and(|c| c.gunner.is_some());
+            let armed = car.is_some_and(|c| c.ride().armed);
             let mut s = String::from("X  Get out");
             if !shares {
-                s += "     Y  Go to the gun";
+                s += match armed {
+                    true => "     Y  Go to the gun",
+                    false => "     Y  Climb on the back",
+                };
             }
             if new_here {
                 let view = if options.chase {
@@ -461,21 +477,31 @@ fn guide(
                 } else {
                     "from behind"
                 };
-                let fire = if shares { "" } else { "R1  Shoot     " };
+                let fire = if shares || !armed {
+                    ""
+                } else {
+                    "R1  Shoot     "
+                };
                 s = format!(
                     "R2  Gas     L2  Brake, back     Left stick  Steer     A  Handbrake\n\
-                     {fire}R3  View {view}     D-pad down  Set upright\n{s}"
+                     {fire}B  Horn     R3  View {view}     D-pad down  Set upright\n{s}"
                 );
             }
             s
         }
         (Some(Seat::Gunner), _) => {
             let mut s = String::from("X  Get out");
-            if car.is_some_and(|c| c.driver.is_none()) {
+            if car.is_some_and(|c| c.stranger) {
+                s += "     Y  Take the wheel";
+            } else if car.is_some_and(|c| c.driver.is_none()) {
                 s += "     Y  Drive";
             }
             if new_here {
-                s = format!("R2  Shoot     L2  Zoom     Right stick  Aim\n{s}");
+                let more = match seat.rides_along() {
+                    true => "     R1  Other gun     B  Reload",
+                    false => "",
+                };
+                s = format!("R2  Shoot     L2  Zoom     Right stick  Aim{more}\n{s}");
             }
             s
         }
@@ -484,20 +510,20 @@ fn guide(
         text.set_if_neq(Text(help.clone()));
     }
     let speed = seat.0.and_then(|s| cars.get(s.0).ok()).filter(|_| playing);
-    let speed = speed.map_or(String::new(), |w| {
+    let speed = speed.map_or(String::new(), |(_, w)| {
         format!("{:.0} km/h", w.speed.abs() * 3.6)
     });
     for mut text in &mut texts.p1() {
         text.set_if_neq(Text(speed.clone()));
     }
     let has_gun = match (sitting, car) {
-        (Some(Seat::Gunner), _) => true,
-        (Some(Seat::Driver), Some(car)) => car.gunner.is_none(),
         // The scope has its own.
-        (None, _) => {
+        _ if sitting.is_none() || seat.rides_along() => {
             let scoped = arms.held == Gun::Rifle && eyes.single().is_ok_and(|e| e.zoom() > 0.7);
             !scoped
         }
+        (Some(Seat::Gunner), _) => true,
+        (Some(Seat::Driver), Some(car)) => car.gunner.is_none() && car.ride().armed,
         _ => false,
     };
     // Red for a moment when a shot counts.

@@ -799,7 +799,7 @@ fn move_hands(
     *swing = (*swing - dt * 3.2).max(0.0);
     let Ok(eyes) = eyes.single() else { return };
     let life = me.single().ok().flatten();
-    let on_foot = seat.0.is_none() && life.is_some();
+    let on_foot = (seat.0.is_none() || seat.rides_along()) && life.is_some();
     for (gun, mut at, mut visible) in &mut hands {
         let zoom = eyes.zoom();
         let held = gun.0 == arms.held;

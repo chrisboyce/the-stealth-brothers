@@ -1,5 +1,6 @@
 //! Gameplay rules; runs headless (PLAN.md section 8): the driving course and
-//! the cars of M3, the first base of M4, and the endless highway of M5.
+//! the cars of M3, the first base of M4, the endless highway of M5 and its
+//! traffic.
 
 // Bevy systems and queries are long by nature.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -16,6 +17,8 @@ pub mod guards;
 pub mod land;
 mod nav;
 pub mod range;
+pub mod ride;
+pub mod traffic;
 
 pub use car::{Assist, Wheels};
 pub use fleet::{Car, DriverInput, MySeat, Seat, SeatRequest, SendDelay};
@@ -56,6 +59,7 @@ impl Plugin for SimPlugin {
                 depot::plugin,
                 fight::plugin,
                 guards::plugin,
+                traffic::plugin,
             ));
     }
 }
@@ -75,3 +79,5 @@ mod depot_tests;
 mod highway_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod traffic_tests;

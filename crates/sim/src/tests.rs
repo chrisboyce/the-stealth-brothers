@@ -20,6 +20,7 @@ impl Game {
         app.add_plugins(MinimalPlugins);
         add_headless_basics(&mut app);
         app.add_plugins((NetPlugin(Options::new(None)), SimPlugin))
+            .insert_resource(traffic::Traffic(0.0))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
                 1.0 / STEPS,
             )));
@@ -303,6 +304,7 @@ impl Two {
         pair.host.add_plugins(SimPlugin);
         pair.guest.add_plugins(SimPlugin);
         pair.host.insert_resource(ground::NextMap(Some(map)));
+        pair.host.insert_resource(traffic::Traffic(0.0));
         pair.connect();
         let mut two = Self {
             pair,

@@ -116,7 +116,7 @@ pub(crate) struct Around<'w, 's> {
 }
 
 impl Around<'_, '_> {
-    fn places(&self) -> Vec<Vec3> {
+    pub(crate) fn places(&self) -> Vec<Vec3> {
         let host = self.net.phase() == Phase::Hosting;
         let others = self.others.iter().filter(|_| host).map(|s| s.0.position);
         others.chain([self.mine.0.position]).collect()
@@ -485,7 +485,7 @@ fn clear_cars(
 }
 
 /// A car waits in the air until there is ground under it.
-fn hold_cars(
+pub(crate) fn hold_cars(
     mut commands: Commands,
     ground: Ground,
     cars: Query<(Entity, &Position, Has<RigidBodyDisabled>), With<Car>>,

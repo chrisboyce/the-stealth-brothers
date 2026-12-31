@@ -27,6 +27,10 @@ const EASE_OUT: f64 = 0.06;
 const MAX_SLEW: f64 = 0.1;
 /// How much of the error to correct in a second.
 const STEER: f64 = 0.25;
+/// Something that tells less often is drawn later, by its longest recent gap,
+/// up to this much.
+const USUAL_GAP: f64 = 0.05;
+const MAX_GAP: f64 = 0.45;
 /// Set the playback clock at once when it is further off than this.
 const RESYNC: f64 = 0.8;
 /// A jump longer than this, plus what this speed covers in the time that
@@ -81,6 +85,7 @@ pub struct Motion<T: Moving = View> {
     /// Seconds played in a second.
     rate: f64,
     delay: f64,
+    sparse: bool,
 }
 
 impl<T: Moving> Default for Motion<T> {
@@ -90,11 +95,20 @@ impl<T: Moving> Default for Motion<T> {
             playing: None,
             rate: 1.0,
             delay: DELAY,
+            sparse: false,
         }
     }
 }
 
 impl<T: Moving> Motion<T> {
+    /// For something that tells where it is less often than players do.
+    pub fn sparse(sparse: bool) -> Self {
+        Self {
+            sparse,
+            ..default()
+        }
+    }
+
     /// Everything it remembers is somewhere else now.
     pub fn shift(&mut self, by: Vec3) {
         for (_, _, state) in &mut self.states {
@@ -135,7 +149,14 @@ impl<T: Moving> Motion<T> {
         self.delay = (latest + SPARE)
             .clamp(DELAY, MAX_DELAY)
             .max(self.delay - SHRINK * passed);
-        let target = now - offset - self.delay;
+        let gaps = self.states.iter().rev().take(6).map(|s| s.0);
+        let gaps = gaps.clone().zip(gaps.skip(1)).map(|(b, a)| b - a);
+        let gap = match self.sparse {
+            // Longer ones are from while it stood still.
+            true => gaps.filter(|g| *g < MAX_GAP).fold(0.0, f64::max) - USUAL_GAP,
+            false => 0.0,
+        };
+        let target = now - offset - self.delay - gap.max(0.0);
         let end = self.states.back()?.0 + MAX_EXTRAPOLATION;
         // The target jumps when trips get quicker or slower. Steer towards it,
         // so that nobody is seen to skip or step back.
@@ -215,6 +236,31 @@ mod tests {
                 assert!((step - SPEED).abs() < SPEED * 0.4, "frame {i}: {step} m/s");
             }
             last = Some(view.position);
+        }
+    }
+
+    /// Traffic tells where it is less often, and less so further away.
+    #[test]
+    fn sparse_news_is_smooth_too() {
+        let mut motion = Motion::sparse(true);
+        let (mut next, mut last) = (0.0, None::<f32>);
+        for i in 0..1800 {
+            let now = f64::from(i) / 60.0;
+            if now >= next {
+                let sent = (now * 1000.0) as u32;
+                motion.push(sent, now, at(f64::from(sent) / 1000.0));
+                next = now + if i < 900 { 0.13 } else { 0.3 };
+            }
+            let Some(view) = motion.sample(now) else {
+                continue;
+            };
+            if let Some(last) = last.filter(|_| i > 120) {
+                let speed = (view.position.x - last) * 60.0;
+                // It slows down a little for the first of the longer waits.
+                let most = if (900..960).contains(&i) { 0.6 } else { 0.4 };
+                assert!((speed - SPEED).abs() < SPEED * most, "frame {i}: {speed}");
+            }
+            last = Some(view.position.x);
         }
     }
 

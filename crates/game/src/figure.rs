@@ -4,6 +4,7 @@
 
 use crate::model::{CANVAS, DARK, OLIVE_DARK, SAND_DARK, SKIN, STEEL};
 use crate::part::{Dye, Part, Ring, Stuff};
+use crate::vehicles::Hands;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -668,33 +669,116 @@ fn figure(outfit: Outfit) -> Part {
         p.add(&carried(), chest * gun);
     }
     for s in [-1.0f32, 1.0] {
-        let shoulder = Vec3::new(s * 0.235, 0.46, 0.0);
         let hand = match (seated, s < 0.0) {
             (true, _) => Vec3::new(s * 0.18, 0.2, 0.42),
             (false, true) => gun * Vec3::new(0.0, -0.09, -0.1),
             (false, false) => gun * Vec3::new(0.0, -0.045, 0.17),
         };
-        let (up, low) = (0.28, 0.27);
-        let long = (hand - shoulder).length().min(up + low - 0.005);
-        let way = (hand - shoulder).normalize();
-        let bend = (up * up + long * long - low * low) / (2.0 * up * long);
-        let out = Vec3::new(s * 0.75, -1.0, -0.25);
-        let out = (out - way * out.dot(way)).normalize();
-        let elbow = shoulder + way * up * bend + out * up * (1.0 - bend * bend).sqrt();
-        let wrist = shoulder + way * long;
-        let bone = |from: Vec3, to: Vec3| {
-            let turn = Quat::from_rotation_arc(Vec3::NEG_Y, (to - from).normalize());
-            chest * Transform::from_translation(from).with_rotation(turn)
-        };
-        p.add(&upper_arm(s, band), bone(shoulder, elbow));
-        p.add(&lower_arm(s), bone(elbow, wrist));
+        reach(&mut p, chest, s, hand, &upper_arm(s, band), &lower_arm(s));
     }
+    turned_round(&p)
+}
+
+/// Looks along -Z, and is as tall as a person.
+fn turned_round(p: &Part) -> Part {
     let mut out = Part::new(true);
     let turn = Quat::from_rotation_y(PI);
-    out.add(&p, Transform::from_rotation(turn).with_scale(SIZE));
+    out.add(p, Transform::from_rotation(turn).with_scale(SIZE));
     // Joints have been moved since they were made.
     out.stands();
     out
+}
+
+/// Adds an arm that bends so that its hand is there, as seen from the chest.
+fn reach(p: &mut Part, chest: Transform, s: f32, hand: Vec3, upper: &Part, lower: &Part) {
+    let shoulder = Vec3::new(s * 0.235, 0.46, 0.0);
+    let (up, low) = (0.28, 0.27);
+    let long = (hand - shoulder).length().min(up + low - 0.005);
+    let way = (hand - shoulder).normalize();
+    let bend = (up * up + long * long - low * low) / (2.0 * up * long);
+    let out = Vec3::new(s * 0.75, -1.0, -0.25);
+    let out = (out - way * out.dot(way)).normalize();
+    let elbow = shoulder + way * up * bend + out * up * (1.0 - bend * bend).sqrt();
+    let wrist = shoulder + way * long;
+    let bone = |from: Vec3, to: Vec3| {
+        let turn = Quat::from_rotation_arc(Vec3::NEG_Y, (to - from).normalize());
+        chest * Transform::from_translation(from).with_rotation(turn)
+    };
+    p.add(upper, bone(shoulder, elbow));
+    p.add(lower, bone(elbow, wrist));
+}
+
+/// Somebody who lives here, without legs, which are drawn apart.
+pub fn stranger([shirt, trousers, hat]: [&str; 3], hands: Hands) -> Part {
+    let [shirt, trousers, hat] = [shirt, trousers, hat].map(|c| (c, Stuff::Cloth));
+    let mut p = Part::new(true);
+    let waist = at(0.0, 0.955, 0.0);
+    let mut hips = Part::new(true);
+    let shape = [
+        (-0.13, 0.0, 0.15, 0.105),
+        (-0.08, 0.0, 0.178, 0.122),
+        (0.0, 0.0, 0.18, 0.122),
+        (0.1, 0.0, 0.168, 0.114),
+    ];
+    cloth(&mut hips, trousers, 1.0, &shape);
+    p.add(&hips, waist);
+    let chest = waist * at(0.0, 0.08, 0.0);
+    let mut torso = Part::new(true);
+    let shape = [
+        (-0.04, 0.0, 0.176, 0.122),
+        (0.06, 0.0, 0.178, 0.126),
+        (0.16, 0.0, 0.18, 0.126),
+        (0.28, 0.0, 0.193, 0.13),
+        (0.38, 0.0, 0.205, 0.128),
+        (0.45, -0.005, 0.196, 0.115),
+        (0.5, -0.01, 0.14, 0.095),
+        (0.535, -0.01, 0.085, 0.08),
+    ];
+    cloth(&mut torso, shirt, 1.0, &shape);
+    for i in 0..5 {
+        let button = [0.0, 0.08 + i as f32 * 0.08, 0.128];
+        soft(&mut torso, DARK, [0.012, 0.012, 0.008], button, 0.003);
+    }
+    p.add(&torso, chest);
+    let mut top = head();
+    // A straw hat or a cap.
+    let crown = [
+        (0.2, -0.012, 0.094, 0.115),
+        (0.25, -0.013, 0.092, 0.112),
+        (0.3, -0.015, 0.078, 0.092),
+        (0.32, -0.016, 0.03, 0.04),
+    ];
+    smooth(&mut top, hat, 2.4, &crown, default());
+    let brim = [(0.2, 0.02, 0.15, 0.18), (0.21, 0.02, 0.15, 0.18)];
+    smooth(&mut top, hat, 2.2, &brim, default());
+    p.add(&top, chest * at(0.0, 0.56, 0.0));
+    for s in [-1.0f32, 1.0] {
+        let mut upper = Part::new(true);
+        let sleeve = [
+            (0.055, 0.0, 0.045, 0.05),
+            (0.03, 0.0, 0.07, 0.075),
+            (-0.02, 0.0, 0.074, 0.078),
+            (-0.16, 0.0, 0.062, 0.066),
+            (-0.3, 0.0, 0.054, 0.056),
+        ];
+        cloth(&mut upper, shirt, s + 5.0, &sleeve);
+        let mut lower = Part::new(true);
+        let skin = [
+            (0.03, 0.0, 0.044, 0.046),
+            (-0.08, 0.0, 0.044, 0.046),
+            (-0.2, 0.0, 0.032, 0.034),
+            (-0.26, 0.0, 0.034, 0.024),
+            (-0.32, 0.004, 0.04, 0.022),
+            (-0.4, 0.01, 0.03, 0.016),
+        ];
+        smooth(&mut lower, SKIN, 2.4, &skin, default());
+        let hand = match hands {
+            Hands::Wheel => Vec3::new(s * 0.18, 0.2, 0.42),
+            Hands::Up => Vec3::new(s * 0.34, 0.9, 0.12),
+        };
+        reach(&mut p, chest, s, hand, &upper, &lower);
+    }
+    turned_round(&p)
 }
 
 pub fn person(vest: &str, seated: bool) -> Part {

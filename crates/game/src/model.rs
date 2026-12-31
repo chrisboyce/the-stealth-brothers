@@ -128,15 +128,7 @@ pub fn car(body: &str, trim: &str, fine: bool) -> Part {
     // Dashboard and steering wheel.
     p.cube(DARK, [1.5, 0.16, 0.18], [0.0, 1.18, -0.62]);
     p.cube(LAMP, [0.14, 0.09, 0.02], [-0.4, 1.2, -0.525]);
-    let wheel = at(-0.4, 1.27, -0.36).with_rotation(Quat::from_rotation_x(-1.05));
-    for i in 0..10 {
-        let point = |i: i32| {
-            let a = i as f32 / 10.0 * TAU;
-            (wheel * Vec3::new(a.cos() * 0.17, 0.0, a.sin() * 0.17)).to_array()
-        };
-        p.bar(RUBBER, point(i), point(i + 1), 0.018);
-    }
-    p.bar(DARK, [-0.4, 1.27, -0.36], [-0.4, 1.17, -0.55], 0.025);
+    steering_wheel(&mut p, Vec3::new(-0.4, 1.27, -0.36));
     // The bed, with a post for the gun, a box and a can.
     p.cube(trim, [1.66, 0.05, 1.46], [0.0, 1.13, 1.47]);
     p.cube(body, [1.78, 0.34, 0.07], [0.0, 1.3, 2.2]);
@@ -144,6 +136,19 @@ pub fn car(body: &str, trim: &str, fine: bool) -> Part {
     p.cube(WOOD, [0.5, 0.3, 0.4], [-0.5, 1.3, 1.92]);
     p.cube(RED, [0.2, 0.42, 0.32], [0.62, 1.36, 1.95]);
     p
+}
+
+pub fn steering_wheel(p: &mut Part, middle: Vec3) {
+    let wheel = Transform::from_translation(middle).with_rotation(Quat::from_rotation_x(-1.05));
+    for i in 0..10 {
+        let point = |i: i32| {
+            let a = i as f32 / 10.0 * TAU;
+            (wheel * Vec3::new(a.cos() * 0.17, 0.0, a.sin() * 0.17)).to_array()
+        };
+        p.bar(RUBBER, point(i), point(i + 1), 0.018);
+    }
+    let behind = middle + Vec3::new(0.0, -0.1, -0.19);
+    p.bar(DARK, middle.to_array(), behind.to_array(), 0.025);
 }
 
 /// The gun's middle on its post, above the ground under the car.
@@ -168,9 +173,12 @@ pub fn gun(fine: bool) -> Part {
     p
 }
 
+/// Of the wheel's model, which is drawn larger or smaller to fit.
+pub const WHEEL: f32 = 0.47;
+
 /// Around its own axle, which lies along X.
 pub fn wheel(fine: bool) -> Part {
-    let r = tsb_sim::car::WHEEL_RADIUS;
+    let r = WHEEL;
     let mut p = Part::standing_at(fine, -r);
     let axle = across(0.0, 0.0, 0.0);
     p.cone(RUBBER, r - 0.03, r - 0.03, 0.3, 14, axle);

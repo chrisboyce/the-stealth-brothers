@@ -3,26 +3,38 @@
 
 use crate::detail::Detail;
 use crate::model;
+use crate::part::Part;
 use crate::player::{EYE_HEIGHT, Options};
 use crate::surface::Paint;
+use crate::vehicles::{self, CLOTHES, HIP, Hands, PAINTS};
 use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{LocalPlayer, MyView, Origin, Player, Shift, Shifting, Shown, View};
-use tsb_sim::car::{RIDE_HEIGHT, WHEEL_RADIUS, WHEELS};
+use tsb_sim::car::RIDE_HEIGHT;
 use tsb_sim::depot::{self, Depot, Site};
 use tsb_sim::fight::{Boom, Gun, Life};
 use tsb_sim::fleet::{Knocks, Mine};
 use tsb_sim::guards::{Guard, GuardShot};
 use tsb_sim::range::ShotSystems;
-use tsb_sim::{Car, Fired, Land, MySeat, Seat, ShotSeen, Wheels, course};
+use tsb_sim::ride::{LOOKS, PICKUP};
+use tsb_sim::{Car, Fired, Land, MySeat, Seat, ShotSeen, Wheels, course, land};
 
 const MAX_PUFFS: usize = 140;
 /// News of a crash between two cars comes back within this many seconds.
 const ECHO: f32 = 1.2;
 const TRACER_SPEED: f32 = 260.0;
 const TRACER_LENGTH: f32 = 5.0;
+/// Nobody sees dust further away than this.
+const DUSTY: f32 = 150.0;
+/// The driver's eyes are this far above where their feet would be.
+const SITS: f32 = 1.54;
+/// How fast a stranger runs who has lost their car, and for how long.
+const RUNS: f32 = 5.2;
+const RUNS_FOR: f32 = 14.0;
+/// Then they stand there until nobody is near, or for this long.
+const STAYS: f32 = 70.0;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Shake>()
@@ -41,7 +53,13 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (dress_cars, dress_players),
-                (turn_wheels, aim_guns, seat_players),
+                (
+                    turn_wheels,
+                    aim_guns,
+                    seat_players,
+                    seat_strangers,
+                    run_away,
+                ),
                 (see_shots, see_guard_shots, see_booms, feel_impacts),
                 (throw_dust, smoulder, fly, drift, calm_down),
             )
@@ -72,7 +90,10 @@ pub struct Impact {
 
 #[derive(Resource)]
 struct Look {
-    cars: [Detail; 5],
+    /// Each in its colours.
+    cars: Vec<Vec<Detail>>,
+    /// Of strangers: at the wheel, on the run, and a leg.
+    strangers: Vec<[Detail; 3]>,
     wheel: Detail,
     gun: Detail,
     puff: Handle<Mesh>,
@@ -81,8 +102,23 @@ struct Look {
     glow: Handle<StandardMaterial>,
 }
 
+/// Which one, and how far it has turned. The fifth and sixth are only for show.
 #[derive(Component)]
 struct Wheel(usize, f32);
+
+/// The stranger at the wheel, in a car that may have one.
+#[derive(Component)]
+struct AtTheWheel;
+
+/// A stranger on foot, only for show: every device has its own.
+#[derive(Component)]
+struct Runner {
+    way: f32,
+    age: f32,
+}
+
+#[derive(Component)]
+struct Leg(f32);
 
 #[derive(Component)]
 struct Mounted;
@@ -120,19 +156,31 @@ fn load(
     };
     let dust = [rough("c4b28c"), rough("9a9a6a"), rough("3b3835")];
     commands.insert_resource(Look {
-        cars: [
-            Detail::new(&mut meshes, |f| {
-                model::car(model::OLIVE, model::OLIVE_DARK, f)
-            }),
-            Detail::new(&mut meshes, |f| {
-                model::car(model::SAND, model::SAND_DARK, f)
-            }),
-            Detail::new(&mut meshes, |f| {
-                model::car(model::OLIVE, model::OLIVE_DARK, f)
-            }),
-            Detail::new(&mut meshes, |f| model::car("c07a35", "8d5626", f)),
-            Detail::new(&mut meshes, model::truck),
-        ],
+        cars: (0..LOOKS as u8)
+            .map(|look| {
+                let mut paints = |n: usize, build: &dyn Fn(usize, bool) -> Part| {
+                    let paints = (0..n).map(|i| Detail::new(&mut meshes, |f| build(i, f)));
+                    paints.collect::<Vec<_>>()
+                };
+                match look {
+                    1 => paints(1, &|_, f| model::car(model::SAND, model::SAND_DARK, f)),
+                    3 => paints(1, &|_, f| model::car("c07a35", "8d5626", f)),
+                    4 => paints(1, &|_, f| model::truck(f)),
+                    PICKUP.. => paints(PAINTS, &|i, f| vehicles::vehicle(look, i, f)),
+                    _ => paints(1, &|_, f| model::car(model::OLIVE, model::OLIVE_DARK, f)),
+                }
+            })
+            .collect(),
+        strangers: CLOTHES
+            .iter()
+            .map(|wears| {
+                [
+                    Detail::new(&mut meshes, |f| vehicles::stranger(*wears, Hands::Wheel, f)),
+                    Detail::new(&mut meshes, |f| vehicles::stranger(*wears, Hands::Up, f)),
+                    Detail::new(&mut meshes, |f| vehicles::leg(wears[1], f)),
+                ]
+            })
+            .collect(),
         wheel: Detail::new(&mut meshes, model::wheel),
         gun: Detail::new(&mut meshes, model::gun),
         puff: meshes.add(Sphere::new(1.0).mesh().ico(0).expect("few enough faces")),
@@ -154,25 +202,43 @@ fn dress_cars(
     let paint = MeshMaterial3d(paint.0.clone());
     let ground = Vec3::NEG_Y * RIDE_HEIGHT;
     for (entity, car) in &new {
-        let body = &look.cars[usize::from(car.look) % 5];
+        let ride = car.ride();
+        let paints = &look.cars[usize::from(car.look) % LOOKS];
+        let body = &paints[usize::from(car.id) % paints.len()];
         commands.entity(entity).with_children(|c| {
             c.spawn((
                 body.mesh(),
                 paint.clone(),
                 Transform::from_translation(ground),
             ));
-            c.spawn((
-                Mounted,
-                look.gun.mesh(),
-                paint.clone(),
-                Transform::from_translation(ground + model::GUN),
-            ));
-            for (i, at) in WHEELS.into_iter().enumerate() {
+            if ride.armed {
+                c.spawn((
+                    Mounted,
+                    look.gun.mesh(),
+                    paint.clone(),
+                    Transform::from_translation(ground + model::GUN),
+                ));
+            }
+            if car.stranger {
+                let figure = &look.strangers[usize::from(car.id) % CLOTHES.len()][0];
+                c.spawn((
+                    AtTheWheel,
+                    figure.mesh(),
+                    paint.clone(),
+                    Transform::from_translation(ground + ride.driver - Vec3::Y * SITS),
+                ));
+            }
+            for i in 0..if ride.extra.is_some() { 6 } else { 4 } {
+                let axle = ride.axle(i);
+                let z = ride.extra.filter(|_| i > 3).unwrap_or(axle.z);
+                let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+                let at = Vec3::new(side * axle.x, axle.radius - RIDE_HEIGHT, z);
                 c.spawn((
                     Wheel(i, 0.0),
                     look.wheel.mesh(),
                     paint.clone(),
-                    Transform::from_translation(at),
+                    Transform::from_translation(at)
+                        .with_scale(Vec3::splat(axle.radius / model::WHEEL)),
                 ));
             }
         });
@@ -181,18 +247,21 @@ fn dress_cars(
 
 fn turn_wheels(
     time: Res<Time>,
-    cars: Query<(&Wheels, &Children)>,
+    cars: Query<(&Car, &Wheels, &Children)>,
     mut wheels: Query<(&mut Wheel, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
-    for (car, children) in &cars {
+    for (look, car, children) in &cars {
         for child in children {
             let Ok((mut wheel, mut at)) = wheels.get_mut(*child) else {
                 continue;
             };
             let i = wheel.0;
-            wheel.1 = (wheel.1 - car.speed / WHEEL_RADIUS * dt) % std::f32::consts::TAU;
-            let lift = WHEELS[i].y + car.lift[i].clamp(-0.12, 0.4);
+            let radius = look.ride().axle(i).radius;
+            wheel.1 = (wheel.1 - car.speed / radius * dt) % std::f32::consts::TAU;
+            // Those only for show go up and down with the ones before them.
+            let spring = if i > 3 { i - 2 } else { i };
+            let lift = radius - RIDE_HEIGHT + car.lift[spring].clamp(-0.12, 0.4);
             at.translation.y += (lift - at.translation.y) * (1.0 - (-30.0 * dt).exp());
             let steer = if i < 2 { car.steer } else { 0.0 };
             at.rotation = Quat::from_rotation_y(-steer) * Quat::from_rotation_x(wheel.1);
@@ -286,7 +355,7 @@ fn seat_players(
         let view = if me { Some(mine.0) } else { shown.map(|s| s.0) };
         let car = cars
             .iter()
-            .find_map(|(car, at)| Some((at, car.seat_of(player.id)?)));
+            .find_map(|(car, at)| Some((at, car.seat_of(player.id)?, car.ride())));
         // Your own body is only in the way, except from behind.
         let seen =
             view.is_some() && (!me || (options.chase && car.is_some_and(|c| c.1 == Seat::Driver)));
@@ -311,8 +380,15 @@ fn seat_players(
             None if life.is_some_and(|l| l.down) => crate::depot::lying(view.position, view.yaw),
             None => Transform::from_translation(view.position - Vec3::Y * EYE_HEIGHT)
                 .with_rotation(Quat::from_rotation_y(view.yaw)),
-            Some((car, Seat::Driver)) => *car * Transform::from_xyz(-0.4, 0.22 - RIDE_HEIGHT, 0.24),
-            Some((car, Seat::Gunner)) => {
+            Some((car, Seat::Driver, ride)) => {
+                let feet = ride.driver - Vec3::Y * (SITS + RIDE_HEIGHT);
+                *car * Transform::from_translation(feet)
+            }
+            Some((car, Seat::Gunner, ride)) if !ride.armed => {
+                let feet = *car * (ride.rider - Vec3::Y * RIDE_HEIGHT);
+                Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(view.yaw))
+            }
+            Some((car, Seat::Gunner, _)) => {
                 // Standing in the back, behind the gun.
                 let turn = Quat::from_rotation_y(view.yaw);
                 let gun = *car * (model::GUN - Vec3::Y * RIDE_HEIGHT);
@@ -320,6 +396,105 @@ fn seat_players(
                 Transform::from_translation(gun + down + turn * Vec3::Z * 0.62).with_rotation(turn)
             }
         };
+    }
+}
+
+/// Strangers sit at the wheel until somebody takes their car, or they leave
+/// it. Then they get out and run.
+fn seat_strangers(
+    mut commands: Commands,
+    look: Res<Look>,
+    paint: Res<Paint>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    cars: Query<(&Car, &Transform, &Children), Changed<Car>>,
+    mut figures: Query<&mut Visibility, With<AtTheWheel>>,
+) {
+    for (car, at, children) in &cars {
+        if car.stranger {
+            continue;
+        }
+        for child in children {
+            let Ok(mut visible) = figures.get_mut(*child) else {
+                continue;
+            };
+            if *visible == Visibility::Hidden {
+                continue;
+            }
+            *visible = Visibility::Hidden;
+            let ride = car.ride();
+            // Out on the side of the verge, and away from the road.
+            let along = origin.along(at.translation.x);
+            let middle = (land.lane(along, true) + land.lane(along, false)) / 2.0;
+            let doors =
+                [-1.0, 1.0].map(|s| *at * Vec3::new(s * (ride.half.x + 0.7), 0.0, ride.doors[0]));
+            let off = |p: &Vec3| (p.z - middle).abs();
+            let door = doors[usize::from(off(&doors[1]) > off(&doors[0]))];
+            let (along, z) = (origin.along(door.x), door.z);
+            let feet = land.on_ground(along, z, &origin);
+            let paint = MeshMaterial3d(paint.0.clone());
+            let [_, body, leg] = &look.strangers[usize::from(car.id) % CLOTHES.len()];
+            commands
+                .spawn((
+                    Runner {
+                        way: if z < middle { -1.0 } else { 1.0 },
+                        age: 0.0,
+                    },
+                    Transform::from_translation(feet),
+                    Visibility::default(),
+                ))
+                .with_children(|c| {
+                    c.spawn((body.mesh(), paint.clone()));
+                    for s in [-1.0, 1.0] {
+                        c.spawn((
+                            Leg(s),
+                            leg.mesh(),
+                            paint.clone(),
+                            Transform::from_xyz(s * 0.1, HIP, 0.0),
+                        ));
+                    }
+                });
+        }
+    }
+}
+
+fn run_away(
+    mut commands: Commands,
+    time: Res<Time>,
+    land: Res<Land>,
+    origin: Res<Origin>,
+    view: Res<MyView>,
+    mut runners: Query<(Entity, &mut Runner, &mut Transform, &Children)>,
+    mut legs: Query<(&Leg, &mut Transform), Without<Runner>>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut runner, mut at, children) in &mut runners {
+        runner.age += dt;
+        let far = at.translation.distance(view.0.position);
+        if far > 160.0 || runner.age > STAYS {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // Not all of them straight away from it, and not into the sea.
+        let slant = (at.translation.z * 7.0).sin() * 0.002 + 0.35;
+        let way = Vec3::new(slant, 0.0, runner.way).normalize();
+        let step = at.translation + way * RUNS * dt;
+        let ahead = step + way * 3.0;
+        let height = |p: Vec3| land.height(origin.along(p.x), p.z);
+        let rise = height(ahead) - height(step);
+        let runs = runner.age < RUNS_FOR && height(ahead) > land::WATER + 0.4 && rise.abs() < 3.0;
+        if runs {
+            at.translation = step.with_y(height(step));
+            at.look_to(way, Vec3::Y);
+        } else if runner.age < RUNS_FOR {
+            runner.age = RUNS_FOR;
+        }
+        for child in children {
+            if let Ok((leg, mut at)) = legs.get_mut(*child) {
+                let swing = if runs { (runner.age * 11.0).sin() } else { 0.0 };
+                at.rotation = Quat::from_rotation_x(leg.0 * swing * 0.85);
+            }
+        }
     }
 }
 
@@ -573,6 +748,7 @@ fn throw_dust(
     mut commands: Commands,
     time: Res<Time>,
     look: Res<Look>,
+    view: Res<MyView>,
     cars: Query<(&Wheels, &Transform)>,
     puffs: Query<(), With<Puff>>,
     mut due: Local<f32>,
@@ -585,6 +761,9 @@ fn throw_dust(
     *due = 0.0;
     let mut room = MAX_PUFFS.saturating_sub(puffs.iter().len());
     for (wheels, at) in &cars {
+        if at.translation.distance(view.0.position) > DUSTY {
+            continue;
+        }
         for i in 2..4 {
             *count += 1;
             let r = |salt| course::random(*count, i, salt);

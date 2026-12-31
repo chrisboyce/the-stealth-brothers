@@ -28,12 +28,14 @@ use tsb_sim::land::{
     Field, LooseKind, PATCH, PropKind, TILE, World, section_start, split, tile_at,
 };
 use tsb_sim::range::Trigger;
+use tsb_sim::ride;
+use tsb_sim::traffic::{self, Honk, Traffic};
 use tsb_sim::{
     Car, DriverInput, Land, MySeat, Seat, SeatRequest, SimPlugin, autopilot, course, fleet,
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 53] = [
+const SCRIPT: [(u32, &str, Scene); 74] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -196,6 +198,28 @@ const SCRIPT: [(u32, &str, Scene); 53] = [
     (7800, "smash-2-bales", Scene::Smash(Some(LooseKind::Bale))),
     (7900, "smash-3-stand", Scene::Smash(Some(LooseKind::Stand))),
     (8000, "smash-4-logs", Scene::Smash(Some(LooseKind::Log))),
+    // What strangers drive: from close by, and out of the driver's seat.
+    (8060, "traffic-1-pickup-a", Scene::Vehicle(5, Side::Front)),
+    (8092, "traffic-1-pickup-b", Scene::Vehicle(5, Side::Seat)),
+    (8140, "traffic-2-car-a", Scene::Vehicle(6, Side::Front)),
+    (8172, "traffic-2-car-b", Scene::Vehicle(6, Side::Seat)),
+    (8220, "traffic-3-camper-a", Scene::Vehicle(7, Side::Front)),
+    (8252, "traffic-3-camper-b", Scene::Vehicle(7, Side::Seat)),
+    (8300, "traffic-4-tractor-a", Scene::Vehicle(8, Side::Front)),
+    (8332, "traffic-4-tractor-b", Scene::Vehicle(8, Side::Seat)),
+    (8380, "traffic-5-logger-a", Scene::Vehicle(9, Side::Front)),
+    (8412, "traffic-5-logger-b", Scene::Vehicle(9, Side::Seat)),
+    (8460, "traffic-6-tanker-a", Scene::Vehicle(10, Side::Front)),
+    (8492, "traffic-6-tanker-b", Scene::Vehicle(10, Side::Seat)),
+    (8540, "traffic-7-bus-a", Scene::Vehicle(11, Side::Front)),
+    (8572, "traffic-7-bus-b", Scene::Vehicle(11, Side::Seat)),
+    (8620, "traffic-8-ice-a", Scene::Vehicle(12, Side::Front)),
+    (8652, "traffic-8-ice-b", Scene::Vehicle(12, Side::Seat)),
+    (8700, "traffic-9-racer-a", Scene::Vehicle(13, Side::Front)),
+    (8732, "traffic-9-racer-b", Scene::Vehicle(13, Side::Seat)),
+    (8780, "traffic-91-behind", Scene::Vehicle(9, Side::Behind)),
+    (8860, "traffic-92-out", Scene::Vehicle(6, Side::Out)),
+    (8940, "traffic-93-all", Scene::Vehicle(0, Side::All)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -222,7 +246,24 @@ enum Scene {
     Biome(Biome, View),
     /// A car through one of these, or through corn.
     Smash(Option<LooseKind>),
+    /// Something with a stranger in it, that stands on the road.
+    Vehicle(u8, Side),
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Front,
+    Behind,
+    /// At the wheel.
+    Seat,
+    /// Its driver gets out.
+    Out,
+    /// Not one but all of them, in a row.
+    All,
+}
+
+/// Where [`Scene::Vehicle`] is along the road.
+const PARKED: f64 = 420.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -395,8 +436,9 @@ fn act(
     mut players: Query<&mut FirstPerson>,
     land: Res<Land>,
     origin: Res<Origin>,
-    cars: Query<(&Car, &Transform, Entity)>,
+    mut cars: Query<(&mut Car, &Transform, Entity)>,
     guards: Query<(&Guard, &Transform)>,
+    mut busy: ResMut<Traffic>,
     mut exit: MessageWriter<AppExit>,
 ) {
     studio.frame += 1;
@@ -436,6 +478,8 @@ fn act(
         }
         return;
     };
+    // Nobody drives through a picture, except of the road.
+    busy.0 = f32::from(matches!(scene, Scene::Road { .. }));
     // The first depot, as it is on its plan.
     let site = land.site(land.next_depot(0), &origin).expect("a depot");
     let wanted = match scene {
@@ -554,6 +598,74 @@ fn act(
             }
             None
         }
+        Scene::Vehicle(look, side) => {
+            let there = cars.iter().find(|c| c.0.id >= 100).map(|c| c.0.look);
+            let sits = seat.0.is_some_and(|s| s.1.look == *look);
+            if seat.0.is_some() && !(sits && *side == Side::Seat) {
+                requests.write(SeatRequest::Leave);
+            }
+            if *side == Side::Seat && !sits && there == Some(*look) {
+                options.chase = false;
+                requests.write(SeatRequest::Take {
+                    car: 100 + look,
+                    seat: Seat::Driver,
+                });
+            }
+            let looks: Vec<u8> = match side {
+                Side::All => (ride::PICKUP..ride::LOOKS as u8).collect(),
+                _ => vec![*look],
+            };
+            // Another one than before, once the ground is there.
+            let fresh = *side == Side::All && cars.iter().filter(|c| c.0.id >= 100).count() < 9;
+            if frame + 50 > *due && (there != Some(looks[0]) || fresh) && frame.is_multiple_of(4) {
+                for car in cars.iter().filter(|c| c.0.id >= 100 || c.0.stranger) {
+                    commands.entity(car.2).despawn();
+                }
+                for (i, look) in looks.iter().enumerate() {
+                    let along = PARKED + i as f64 * 9.0;
+                    let id = 100 + look;
+                    let car =
+                        traffic::put_one(&mut commands, &land, &origin, id, *look, along, true);
+                    // Stands still.
+                    commands
+                        .entity(car)
+                        .remove::<fleet::AutoPilot>()
+                        .insert(LinearVelocity(Vec3::ZERO));
+                }
+            }
+            let at = cars.iter().find(|c| c.0.id >= 100).map(|c| *c.1);
+            if *side == Side::Out && frame + 34 == *due {
+                for (mut car, ..) in &mut cars {
+                    car.stranger &= car.id < 100;
+                }
+            }
+            for mut fp in &mut players {
+                let Some(at) = at else {
+                    let near = land.on_ground(PARKED, land.lane(PARKED, true) + 6.0, &origin);
+                    fp.put(near, near + Vec3::X);
+                    continue;
+                };
+                let ride = ride::ride(looks[0]);
+                let long = ride.half.y;
+                let place = |x: f32, y: f32, z: f32| at * Vec3::new(x, y - RIDE_HEIGHT, z);
+                let (from, to) = match side {
+                    Side::Front => (
+                        place(-2.6 - long * 0.45, 0.2, -long - 2.0),
+                        place(0.0, ride.height * 0.45, -long * 0.15),
+                    ),
+                    Side::Behind => (
+                        place(2.6 + long * 0.45, 0.6, long + 2.0),
+                        place(0.0, ride.height * 0.45, long * 0.15),
+                    ),
+                    // Only until the seat is taken.
+                    Side::Seat => (place(-3.0, 0.2, 0.0), Vec3::ZERO),
+                    Side::Out => (place(-9.0, 1.0, -7.0), place(-2.0, 0.8, 0.0)),
+                    Side::All => (place(-13.0, 4.0, -6.0), place(0.0, 0.0, -26.0)),
+                };
+                fp.put(from, to);
+            }
+            None
+        }
         Scene::Drive { chase } => {
             options.chase = *chase;
             Some(Seat::Driver)
@@ -611,7 +723,14 @@ fn steer(
     cars: Query<(&Transform, &LinearVelocity), With<Car>>,
     mut input: ResMut<DriverInput>,
     mut trigger: ResMut<Trigger>,
+    mut honks: MessageWriter<Honk>,
+    mut count: Local<u32>,
 ) {
+    // So that everybody on the highway makes way.
+    *count += 1;
+    if seat.drives().is_some() && count.is_multiple_of(45) {
+        honks.write(Honk);
+    }
     if let Some((at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) {
         input.0 = if course::is_here(at.translation) {
             autopilot::follow_track(at, velocity.0)

@@ -8,6 +8,7 @@
 use crate::car::{self, Pedals, Wheels};
 use crate::depot::{self, Depot, Site};
 use crate::ground::Land;
+use crate::ride::{Ride, ride};
 use crate::{Layer, course, land};
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -39,13 +40,20 @@ pub enum Seat {
 pub struct Car {
     /// Never two the same at one time.
     pub id: u8,
-    /// 0 and 1 are jeeps; the others are in [`depot::CARS`].
+    /// 0 and 1 are jeeps, some are in [`depot::CARS`], and the rest in
+    /// [`crate::ride`].
     pub look: u8,
     pub driver: Option<u8>,
     pub gunner: Option<u8>,
+    /// Somebody who lives here is at the wheel. The host drives for them.
+    pub stranger: bool,
 }
 
 impl Car {
+    pub fn ride(&self) -> &'static Ride {
+        ride(self.look)
+    }
+
     pub fn seat(&self, seat: Seat) -> Option<u8> {
         match seat {
             Seat::Driver => self.driver,
@@ -72,14 +80,16 @@ impl Car {
         }
     }
 
-    /// Whoever aims the gun: the driver has it while nobody stands at it.
+    /// Whoever aims the gun, if it has one: the driver has it while nobody
+    /// stands at it.
     pub fn shooter(&self) -> Option<u8> {
-        self.gunner.or(self.driver)
+        self.gunner.or(self.driver).filter(|_| self.ride().armed)
     }
 }
 
 /// How a car moves, as told by the device that decides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(into = "Packed", from = "Packed")]
 pub struct CarView {
     pub position: Vec3,
     pub rotation: Quat,
@@ -99,6 +109,66 @@ pub struct Knocks {
     pub count: u8,
     /// The sudden change of speed in the last one, in metres per second.
     pub strength: f32,
+}
+
+/// A [`CarView`] for the network, in whole numbers: with traffic there are many
+/// of them. Exact to a millimetre, and to a sixtieth of one at arm's length.
+#[derive(Serialize, Deserialize)]
+struct Packed {
+    position: [i32; 3],
+    rotation: [i16; 4],
+    velocity: [i16; 3],
+    spin: [i16; 3],
+    /// Steering, gas and slip.
+    hands: [i8; 3],
+    knocks: (u8, u8),
+}
+
+const PLACE: f32 = 1024.0;
+const TURN: f32 = 32_000.0;
+const SPEED: f32 = 256.0;
+const SPIN: f32 = 512.0;
+const HANDS: f32 = 120.0;
+const STRENGTH: f32 = 4.0;
+
+impl From<CarView> for Packed {
+    fn from(view: CarView) -> Self {
+        // Too large, or not a number, becomes something that is one.
+        let small = |v: Vec3, by: f32| (v * by).to_array().map(|v| v.round() as i16);
+        let hands = [view.steer, view.gas, view.slip];
+        Self {
+            position: (view.position * PLACE).to_array().map(|v| v.round() as i32),
+            rotation: (view.rotation * TURN).to_array().map(|v| v.round() as i16),
+            velocity: small(view.velocity, SPEED),
+            spin: small(view.spin, SPIN),
+            hands: hands.map(|v| (v * HANDS).round() as i8),
+            knocks: (
+                view.knocks.count,
+                (view.knocks.strength * STRENGTH).round() as u8,
+            ),
+        }
+    }
+}
+
+impl From<Packed> for CarView {
+    fn from(packed: Packed) -> Self {
+        let small = |v: [i16; 3], by: f32| Vec3::from(v.map(f32::from)) / by;
+        let turn = Vec4::from(packed.rotation.map(f32::from));
+        let [steer, gas, slip] = packed.hands.map(|v| f32::from(v) / HANDS);
+        Self {
+            position: Vec3::from(packed.position.map(|v| v as f32)) / PLACE,
+            rotation: Quat::from_vec4(turn.normalize_or(Vec4::W)),
+            velocity: small(packed.velocity, SPEED),
+            spin: small(packed.spin, SPIN),
+            steer,
+            gas,
+            slip,
+            knocks: Knocks {
+                count: packed.knocks.0,
+                strength: f32::from(packed.knocks.1) / STRENGTH,
+            },
+        }
+    }
 }
 
 impl CarView {
@@ -204,6 +274,12 @@ pub struct DriverInput(pub Pedals);
 pub struct MySeat(pub Option<(Entity, Car, Seat)>);
 
 impl MySeat {
+    /// Riding along where there is no gun, with both hands free.
+    pub fn rides_along(&self) -> bool {
+        self.0
+            .is_some_and(|s| s.2 == Seat::Gunner && !s.1.ride().armed)
+    }
+
     pub fn drives(&self) -> Option<Entity> {
         self.0.filter(|s| s.2 == Seat::Driver).map(|s| s.0)
     }
@@ -226,9 +302,23 @@ const RESTING: Duration = Duration::from_millis(95);
 const FAR_RESTING: Duration = Duration::from_millis(900);
 const FAR: f32 = 160.0;
 
-/// On the host: a car that drives itself, such as the guards' truck. Nobody
-/// can get in meanwhile.
-#[derive(Component, Clone, Copy, Debug)]
+/// How often to tell about a car with a stranger in it, by how far it is from
+/// the closest other player. There are several, and they drive evenly.
+fn strangers(far: f32) -> Duration {
+    Duration::from_millis(match far {
+        ..45.0 => 60,
+        ..140.0 => 120,
+        ..300.0 => 240,
+        _ => 400,
+    })
+}
+
+/// Slow enough to pull a stranger's door open.
+pub const SLOW: f32 = 4.0;
+
+/// On the host: a car that drives itself. Nobody can get in meanwhile, unless
+/// it is a stranger's.
+#[derive(Component, Clone, Copy, Debug, Default)]
 pub struct AutoPilot(pub Pedals);
 
 /// Put the cars of a depot back where they started. On the host.
@@ -356,11 +446,23 @@ pub(crate) fn park(
         rotation: Quat::from_rotation_y(heading),
         ..default()
     };
+    put(commands, origin, id, look, false, view)
+}
+
+pub(crate) fn put(
+    commands: &mut Commands,
+    origin: &Origin,
+    id: u8,
+    look: u8,
+    stranger: bool,
+    view: CarView,
+) -> Entity {
     let car = Car {
         id,
         look,
         driver: None,
         gunner: None,
+        stranger,
     };
     let news = CarNews {
         view,
@@ -422,11 +524,14 @@ fn hand_out_seats(
     mut requests: MessageReader<FromClient<SeatRequest>>,
     senders: Senders,
     mut cars: Query<&mut Car>,
-    busy: Query<Entity, With<AutoPilot>>,
+    busy: Query<(Entity, &LinearVelocity), With<AutoPilot>>,
     mut upright: MessageWriter<ToClients<PleaseSetUpright>>,
 ) {
-    let taken = busy.iter().filter_map(|e| Some(cars.get(e).ok()?.id));
-    let taken: Vec<u8> = taken.collect();
+    let busy = busy.iter().filter_map(|(e, velocity)| {
+        let car = cars.get(e).ok()?;
+        Some((car.id, car.stranger, velocity.length() < SLOW))
+    });
+    let busy: Vec<(u8, bool, bool)> = busy.collect();
     for request in requests.read() {
         let Some(me) = senders.player(request.client_id) else {
             continue;
@@ -434,7 +539,14 @@ fn hand_out_seats(
         match request.message {
             SeatRequest::Take { car, seat } => {
                 let free = |c: &Car| c.id == car && c.seat(seat).is_none();
-                if !cars.iter().any(free) || taken.contains(&car) {
+                let Some(wanted) = cars.iter().find(|c| free(c)) else {
+                    continue;
+                };
+                // Strangers let people ride along, and give up their seat to
+                // whoever does, or gets to the door.
+                let aboard = wanted.seat_of(me).is_some() || seat == Seat::Gunner;
+                let refuses = |b: &(u8, bool, bool)| b.0 == car && !(b.1 && (aboard || b.2));
+                if busy.iter().any(refuses) {
                     continue;
                 }
                 for mut c in &mut cars {
@@ -443,6 +555,7 @@ fn hand_out_seats(
                     }
                     if c.id == car {
                         *c.seat_mut(seat) = Some(me);
+                        c.stranger &= seat != Seat::Driver;
                     }
                 }
             }
@@ -492,20 +605,20 @@ fn hear_drivers(
 fn build_bodies(
     mut commands: Commands,
     origin: Res<Origin>,
-    new: Query<(Entity, &CarNews), Added<Car>>,
+    new: Query<(Entity, &Car, &CarNews), Added<Car>>,
 ) {
-    for (entity, news) in &new {
+    for (entity, car, news) in &new {
         let view = news.view(&origin);
         let at = Transform::from_translation(view.position).with_rotation(view.rotation);
         commands.entity(entity).insert((
-            car::body(),
+            car::body(car.ride()),
             at,
             Position(at.translation),
             Rotation(at.rotation),
             LinearVelocity(view.velocity),
             AngularVelocity(view.spin),
             CollisionLayers::new(Layer::Car, LayerMask::ALL),
-            Motion::<CarView>::default(),
+            Motion::<CarView>::sparse(car.stranger),
             Follows::default(),
             Effort::default(),
             Knocks::default(),
@@ -542,7 +655,7 @@ fn share_out(
             continue;
         }
         let mut entity = commands.entity(entity);
-        *motion = default();
+        *motion = Motion::sparse(car.stranger);
         *follows = default();
         if mine {
             // Goes on from where it is drawn, at the speed it has.
@@ -569,7 +682,7 @@ fn hear_news(
             continue;
         }
         if from.insert(car.id, news.driver) != Some(news.driver) {
-            *motion = default();
+            *motion = Motion::sparse(car.stranger);
         } else if !news.is_changed() && !motion.is_added() {
             continue;
         }
@@ -609,6 +722,7 @@ fn drive_mine(
     mut cars: Query<
         (
             Entity,
+            &Car,
             &Position,
             &Rotation,
             &mut LinearVelocity,
@@ -621,9 +735,15 @@ fn drive_mine(
         ),
         Without<RigidBodyDisabled>,
     >,
+    mut held: Query<&mut Follows, With<RigidBodyDisabled>>,
 ) {
+    // Its speed may be another one when it goes on.
+    for mut follows in &mut held {
+        follows.was = None;
+    }
     for (
         entity,
+        look,
         at,
         turn,
         mut velocity,
@@ -652,6 +772,7 @@ fn drive_mine(
             .or(pilot.map(|p| p.0));
         car::drive(
             &space,
+            look.ride(),
             entity,
             time.delta_secs(),
             driver,
@@ -712,6 +833,7 @@ fn roll_others(
     mut cars: Query<
         (
             Entity,
+            &Car,
             &Position,
             &Rotation,
             &Follows,
@@ -722,14 +844,14 @@ fn roll_others(
         Without<Mine>,
     >,
 ) {
-    for (entity, at, turn, follows, mut wheels, mut effort, mut knocks) in &mut cars {
+    for (entity, look, at, turn, follows, mut wheels, mut effort, mut knocks) in &mut cars {
         if let Some(view) = follows.target {
             *effort = Effort {
                 gas: view.gas,
                 slip: view.slip,
             };
             knocks.set_if_neq(view.knocks);
-            car::follow_ground(&space, entity, at.0, turn.0, &mut wheels);
+            car::follow_ground(&space, look.ride(), entity, at.0, turn.0, &mut wheels);
             wheels.steer = view.steer;
             wheels.slip = view.slip;
             wheels.speed = view.velocity.dot(view.rotation * Vec3::NEG_Z);
@@ -750,12 +872,15 @@ fn follow_news(
             &mut AngularVelocity,
             &mut Motion<CarView>,
             &mut Follows,
+            Has<RigidBodyDisabled>,
         ),
         Without<Mine>,
     >,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut at, mut turn, mut velocity, mut spin, mut motion, mut follows) in &mut cars {
+    for (entity, mut at, mut turn, mut velocity, mut spin, mut motion, mut follows, held) in
+        &mut cars
+    {
         let Some(next) = motion.sample(time.elapsed_secs_f64()) else {
             // Nothing heard yet. `drive_mine` lets it roll meanwhile.
             continue;
@@ -771,7 +896,8 @@ fn follow_news(
             continue;
         };
         let off = at.0 - now.position;
-        if off.length() > LOST || now.position.distance(next.position) > 3.0 {
+        // Where there is no ground it cannot move by itself.
+        if held || off.length() > LOST || now.position.distance(next.position) > 3.0 {
             at.0 = next.position;
             turn.0 = next.rotation;
             velocity.0 = next.velocity;
@@ -838,10 +964,15 @@ fn tell_news(
         // On its springs it always has one step's worth of falling left, 0.1 m/s.
         let rests = car.driver.is_none() && velocity.length() < 0.15 && spin.length() < 0.05;
         let last = told.entry(car.id).or_default();
-        let near = |p: Vec3| p.distance(at.translation) < FAR;
-        let watched = others.iter().any(|o| near(o.0.position));
-        let often = if watched { RESTING } else { FAR_RESTING };
-        if rests && now.saturating_sub(*last) < often {
+        let far = |o: &Shown| o.0.position.distance(at.translation);
+        let far = others.iter().map(far).fold(f32::MAX, f32::min);
+        let often = match rests {
+            true if far < FAR => RESTING,
+            true => FAR_RESTING,
+            false if car.stranger => strangers(far),
+            false => Duration::ZERO,
+        };
+        if now.saturating_sub(*last) < often {
             continue;
         }
         *last = now;
@@ -884,4 +1015,42 @@ fn tell_news(
         }
         false
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_goes_over_the_network_is_nearly_exact() {
+        let view = CarView {
+            position: Vec3::new(-1433.777, 12.345, 2050.123),
+            rotation: Quat::from_euler(EulerRot::YXZ, 2.1, -0.2, 0.1),
+            velocity: Vec3::new(-31.3, 4.0, 11.7),
+            spin: Vec3::new(0.3, -2.9, 0.01),
+            steer: -0.58,
+            gas: 1.0,
+            slip: 0.33,
+            knocks: Knocks {
+                count: 255,
+                strength: 11.25,
+            },
+        };
+        let there = CarView::from(Packed::from(view));
+        assert!(there.is_sane());
+        assert!(there.position.distance(view.position) < 0.001);
+        assert!(there.rotation.angle_between(view.rotation) < 0.0005);
+        assert!(there.velocity.distance(view.velocity) < 0.005);
+        assert!(there.spin.distance(view.spin) < 0.003);
+        assert!((there.steer - view.steer).abs() < 0.005);
+        assert_eq!(there.knocks, view.knocks);
+        // Nonsense becomes something harmless.
+        let nonsense = CarView {
+            position: Vec3::NAN,
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+            velocity: Vec3::INFINITY,
+            ..view
+        };
+        assert!(CarView::from(Packed::from(nonsense)).is_sane());
+    }
 }

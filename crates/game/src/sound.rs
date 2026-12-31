@@ -11,16 +11,27 @@ use tsb_sim::depot::{self, Alarm, Depot, Site};
 use tsb_sim::fight::{Boom, Gun, Slash};
 use tsb_sim::fleet::Effort;
 use tsb_sim::guards::{Guard, Shout};
+use tsb_sim::traffic::{Honk, Horn};
 use tsb_sim::{Car, MySeat, SeatRequest, Wheels, course};
 
 const SAMPLE_RATE: u32 = 44_100;
 /// Speeds at which the engine changes up.
 const GEARS: [f32; 5] = [0.0, 8.0, 15.0, 22.5, 34.0];
 
+/// Loops quieter than this rest.
+const SILENT: f32 = 0.003;
+
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, make_sounds).add_systems(
         Update,
-        (start_engines, run_engines, one_offs, fight_sounds, ring),
+        (
+            start_engines,
+            run_engines,
+            one_offs,
+            horns,
+            fight_sounds,
+            ring,
+        ),
     );
 }
 
@@ -36,6 +47,7 @@ struct Sounds {
     boom: Handle<AudioSource>,
     shout: Handle<AudioSource>,
     swish: Handle<AudioSource>,
+    horn: Handle<AudioSource>,
 }
 
 #[derive(Component)]
@@ -158,6 +170,15 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
         air += (noise(i) - air) * (0.1 + 0.4 * open);
         air * open * 0.5
     });
+    // Two notes that do not quite get along.
+    let horn = add(0.5, &mut |_, t| {
+        let note = |f: f32| {
+            let wave = |k: f32| (t * f * k * TAU).sin() / k;
+            wave(1.0) + wave(2.0) + 0.8 * wave(3.0) + 0.7 * wave(5.0)
+        };
+        let shape = (t * 60.0).min(1.0) * ((0.5 - t) * 14.0).clamp(0.0, 1.0);
+        ((note(392.0) + note(494.0)) * 0.6).tanh() * shape * 0.5
+    });
     let siren = add(2.0, &mut |_, t| {
         // Up and down once, ending on the wave it began with.
         let turn = t * 620.0 - (t * 0.5 * TAU).cos() * 190.0 / (0.5 * TAU);
@@ -185,6 +206,7 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
         boom,
         shout,
         swish,
+        horn,
     });
 }
 
@@ -260,10 +282,23 @@ fn run_engines(
             Kind::Skid => wheels.slip * 0.55,
         } * near(at.translation, ear);
         l.volume += (volume - l.volume) * ease(12.0);
-        l.revs += (revs(wheels.speed, effort.gas) - l.revs) * ease(9.0);
+        // Slow ones use all of their gears too.
+        let ride = car.ride();
+        let speed = wheels.speed * 32.0 / ride.top_speed;
+        l.revs += (revs(speed, effort.gas) - l.revs) * ease(9.0);
+        // With traffic there are many, and most cannot be heard.
+        if l.volume < SILENT {
+            if !sink.is_paused() {
+                sink.pause();
+            }
+            continue;
+        }
+        if sink.is_paused() {
+            sink.play();
+        }
         sink.set_volume(Volume::Linear(l.volume));
         if l.kind == Kind::Engine {
-            sink.set_speed(0.55 + 1.35 * l.revs);
+            sink.set_speed((0.55 + 1.35 * l.revs) * ride.pitch);
         }
     }
     let speed = seat
@@ -334,6 +369,42 @@ fn one_offs(
     }
     for _ in seats.read() {
         play(&sounds.click, 0.5, 1.0);
+    }
+}
+
+fn horns(
+    mut commands: Commands,
+    sounds: Res<Sounds>,
+    ear: Query<&Transform, With<Camera3d>>,
+    seat: Res<MySeat>,
+    cars: Query<(&Car, &Transform)>,
+    mut mine: MessageReader<Honk>,
+    mut others: MessageReader<Horn>,
+) {
+    let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
+    let own = seat.0.map(|s| s.1.id).filter(|_| mine.read().count() > 0);
+    let own = own.map(|id| (id, true));
+    for (id, me) in own.into_iter().chain(others.read().map(|h| (h.car, false))) {
+        let Some((car, at)) = cars.iter().find(|c| c.0.id == id) else {
+            continue;
+        };
+        let volume = if me {
+            0.4
+        } else {
+            0.6 * near(at.translation, ear).sqrt()
+        };
+        if volume < 0.02 {
+            continue;
+        }
+        commands.spawn((
+            AudioPlayer(sounds.horn.clone()),
+            PlaybackSettings {
+                mode: PlaybackMode::Despawn,
+                volume: Volume::Linear(volume),
+                speed: car.ride().pitch,
+                ..default()
+            },
+        ));
     }
 }
 

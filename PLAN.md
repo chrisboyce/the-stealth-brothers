@@ -422,16 +422,43 @@ How it works:
 - [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures`, CDeck and ODeck, middle frame: highway at top speed 5.0 and 5.3 ms (99% under 7.7, a few single frames of 18 to 27), standing beside the road in a biome 4.5 to 5.2, depot 4.9 and 4.9, a jeep going through corn seen from inside the corn 7.8 and 5.9. The drive goes through mountains and farmland only; the coast was measured standing still
 - [ ] Holds 60 fps on both Decks (Chris)
 - [ ] Chris likes the biomes and the way they change, on the Deck
-- [ ] **[2 Decks]** Both see the same land, and the same things knocked over by either car
+- [ ] **[2 Decks]** Both see the same land, and the same things knocked over by either car (to be checked in one drive with the traffic of M6)
 
 ### M6: Variety
 Variety matters most to Chris: different layouts and contents, not the same things shuffled.
 
-- More kinds of base, checkpoints, patrols and convoys.
-- Hideouts: buildings or lots we come across now and then, to repair, buy, sell and store (Chris). Our idea: what you store turns up at the next one.
+The order, agreed by Chris on 2026-12-31:
+
+1. **Traffic**: each biome's own vehicles, which react to the players and can be borrowed. Patrols and convoys can build on it later.
+2. **Bases that belong**: depots on the right ground for their biome, then checkpoints and a second kind of base.
+3. **Atmosphere**: weather, time of day, animals and birds.
+4. **The other four biomes** of the demo: snow pass, burnt forest, canyon and marsh, with terrain that gives different cover from area to area.
+5. **Hideouts**: places to repair, sell and store.
+
+Later, or as part of these:
+
+- Patrols and convoys.
+- About hideouts: buildings or lots we come across now and then, to repair, buy, sell and store (Chris). Our idea: what you store turns up at the next one.
 - Large compounds with multi-story buildings "that take a bit of strategy to do quietly and time as well", and more things standing about, such as crates (Chris, 2026-12-30). Our idea: first prove one building with two floors and guards on the stairs, because guards find their way on flat ground only.
-- Then the other biomes of the demo, traffic and weather, with terrain that gives different cover from area to area.
 - A second seat that is more than a gun, jumping onto trucks, hacking, a train: see the design summary in Chris's Claude project.
+
+#### M6.1: Traffic
+
+How it works:
+
+- `crates/sim/src/ride.rs` has the numbers of everything that can be driven: nine new vehicles besides the jeeps and the guards' truck, and which of them belong to which biome. Tankers in the desert, tractors on farmland, logging trucks and campers in the mountains, ice cream vans, sports cars and a tour bus on the coast. The game's `vehicles.rs` draws them.
+- `crates/sim/src/traffic.rs` drives them, on the host. Strangers keep to their lane, follow, overtake, stop and hoot for people on foot, swerve for a car on the wrong side, and pull over for a horn (B at the wheel). Shots, bangs and bumps frighten them: some flee, some stop on the verge, and some leave their car behind.
+- There is solid ground only around the players. Further off, cars glide along the road without physics, and take up driving where the ground begins.
+- Anybody can climb on a stranger's car and ride along, and shoot with their own guns from there. The driver's door opens only when the car is slow, or for whoever is aboard already. Then the stranger gets out and runs, which is only for show.
+- A car is told in whole numbers, and strangers far away less often than those close by, to keep a relayed game light.
+- This is protocol 7, so both Decks must be updated together.
+- Not in yet: traffic on side roads, loads that spill, tankers that explode, patrols and checkpoints, and whatever the demo's traffic does around those.
+
+- [x] Every vehicle drives the highway, traffic keeps flowing, and both players see the same cars move smoothly over a bad link (tests)
+- [ ] Frame times measured on both Decks
+- [ ] Holds 60 fps on both Decks in traffic (Chris)
+- [ ] Chris likes how strangers drive and react, and the vehicles to borrow
+- [ ] **[2 Decks]** Both see the same traffic, one rides along while the other drives, and M5c's check of the land and the things knocked over
 
 ## 10. Testing
 

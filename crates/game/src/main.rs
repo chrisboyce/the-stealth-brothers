@@ -23,6 +23,7 @@ mod sound;
 mod startup_ok;
 mod surface;
 mod update;
+mod vehicles;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::log::LogPlugin;

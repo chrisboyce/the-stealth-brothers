@@ -1249,6 +1249,11 @@ impl World {
         }
     }
 
+    /// Whether each way of the highway has a road of its own here.
+    pub fn highway_splits(&self, along: f64) -> bool {
+        self.section(split(along).0).roads[0].kind == RoadKind::Half
+    }
+
     /// Where player `id` starts: beside the first cars.
     pub fn start(&self, id: u8, origin: &Origin) -> Vec3 {
         let along = 208.0 + f64::from(id) * 9.0;

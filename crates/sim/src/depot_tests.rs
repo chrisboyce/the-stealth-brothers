@@ -59,6 +59,7 @@ impl Base {
         app.add_plugins(MinimalPlugins);
         add_headless_basics(&mut app);
         app.add_plugins((NetPlugin(Options::new(None)), SimPlugin))
+            .insert_resource(traffic::Traffic(0.0))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
                 1.0 / STEPS,
             )));

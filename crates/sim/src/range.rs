@@ -230,7 +230,7 @@ fn shoot(
     let Some((entity, car, seat)) = seat.0 else {
         return;
     };
-    let has_gun = seat == Seat::Gunner || car.gunner.is_none();
+    let has_gun = car.ride().armed && (seat == Seat::Gunner || car.gunner.is_none());
     if !trigger.0 || !has_gun || *wait > 0.0 || time.delta_secs() == 0.0 {
         return;
     }

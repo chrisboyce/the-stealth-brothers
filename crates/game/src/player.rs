@@ -10,10 +10,12 @@ use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, Shift, Shifting, 
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
 use tsb_sim::depot::{self, Alarm, Depot, Site};
 use tsb_sim::fight::{self, Act, Arms, Gun, Life, Slash};
-use tsb_sim::fleet::CarSystems;
+use tsb_sim::fleet::{CarSystems, SLOW};
 use tsb_sim::ground::Map;
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::Trigger;
+use tsb_sim::ride::Ride;
+use tsb_sim::traffic::Honk;
 use tsb_sim::{
     Assist, Car, DriverInput, Fired, Ground, Land, Layer, MySeat, Seat, SeatRequest, Wheels,
     course, land,
@@ -48,8 +50,8 @@ const REACH: f32 = 2.6;
 /// Looking around while driving goes back to straight ahead after this.
 const LOOK_BACK_AFTER: f32 = 1.2;
 
-/// The driver's eyes, above the ground under the car.
-const DRIVER_EYE: Vec3 = Vec3::new(-0.4, 1.76, 0.24);
+/// The eyes of whoever stands on a car, above their feet.
+const RIDER_EYES: f32 = 1.6;
 /// The gunner's eyes, from the gun, turning with it.
 const GUNNER_EYE: Vec3 = Vec3::new(0.0, 0.3, 0.72);
 
@@ -354,7 +356,7 @@ fn find_friend(
         fp.feet = feet;
         let free = [Seat::Gunner, Seat::Driver]
             .into_iter()
-            .find(|s| car.seat(*s).is_none());
+            .find(|s| car.seat(*s).is_none() && (*s == Seat::Gunner || !car.stranger));
         // Ask now and then, until the host has heard.
         let ask = |t: f32| (t * 3.0) as i32;
         if let Some(free) = free
@@ -374,7 +376,7 @@ fn find_friend(
 fn change_seats(
     seat: Res<MySeat>,
     mut last: Local<Option<(Entity, Seat)>>,
-    cars: Query<&Transform, With<Car>>,
+    cars: Query<(&Transform, &Car)>,
     space: SpatialQuery,
     mut players: Query<(&mut FirstPerson, &Transform), Without<Car>>,
 ) {
@@ -398,7 +400,7 @@ fn change_seats(
     match now {
         Some((car, Seat::Driver)) => {
             (fp.yaw, fp.pitch) = (0.0, 0.0);
-            if let Ok(car) = cars.get(car) {
+            if let Ok((car, _)) = cars.get(car) {
                 fp.chase_yaw = heading(car);
             }
         }
@@ -408,12 +410,14 @@ fn change_seats(
             fp.falling = 0.0;
             // Out on the driver's side, on top of whatever is there. The car
             // may be gone already, together with the game.
-            let Some(car) = before.and_then(|b| cars.get(b.0).ok()) else {
+            let Some((car, kind)) = before.and_then(|b| cars.get(b.0).ok()) else {
                 fp.feet = camera.translation - Vec3::Y * EYE_HEIGHT;
                 return;
             };
             let filter = SpatialQueryFilter::from_mask([Layer::Ground, Layer::Car, Layer::Fence]);
-            let beside = [Vec3::X * -1.7, Vec3::X * 1.7, Vec3::Z * 3.2]
+            let Ride { half, doors, .. } = kind.ride();
+            let side = |x: f32| Vec3::new(x * (half.x + 0.8), 0.0, doors[0] + 0.3);
+            let beside = [side(-1.0), side(1.0), Vec3::Z * (half.y + 0.95)]
                 .map(|side| car.translation + Quat::from_rotation_y(heading(car)) * side);
             let ground = |p: Vec3| {
                 let hit = space.cast_ray(p + Vec3::Y * 2.0, Dir3::NEG_Y, 30.0, true, &filter)?;
@@ -439,7 +443,7 @@ fn buttons(
     menu: Res<Menu>,
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
-    cars: Query<(&Car, &Transform)>,
+    cars: Query<(&Car, &Transform, &Wheels)>,
     depots: Query<(&Depot, &Site)>,
     lives: Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
     players: Query<&FirstPerson>,
@@ -449,7 +453,7 @@ fn buttons(
     mut held: Local<(Option<Offer>, f32)>,
     mut options: ResMut<Options>,
     mut prompt: ResMut<Prompt>,
-    mut requests: MessageWriter<SeatRequest>,
+    (mut requests, mut honks): (MessageWriter<SeatRequest>, MessageWriter<Honk>),
     mut last_menu: Local<bool>,
 ) {
     let was_open = std::mem::replace(&mut *last_menu, menu.is_open());
@@ -475,6 +479,17 @@ fn buttons(
                 }
                 if pressed(GamepadButton::RightThumb) && sitting == Seat::Driver {
                     options.chase = !options.chase;
+                }
+                if pressed(GamepadButton::East) && sitting == Seat::Driver {
+                    honks.write(Honk);
+                }
+                if seat.rides_along() {
+                    if pressed(GamepadButton::East) {
+                        arms.reload();
+                    }
+                    if pressed(GamepadButton::RightTrigger) {
+                        arms.swap();
+                    }
                 }
             }
             None => {
@@ -607,17 +622,24 @@ fn fight_buttons(
 }
 
 /// The free seat closest to where the player stands: the front half of a car
-/// is for driving, the back for the gun.
-fn nearest_seat(feet: Vec3, cars: &Query<(&Car, &Transform)>) -> Option<(u8, Seat)> {
+/// is for driving, the back for the gun or to climb on. A stranger's door
+/// only opens when the car is slow.
+fn nearest_seat(feet: Vec3, cars: &Query<(&Car, &Transform, &Wheels)>) -> Option<(u8, Seat)> {
     let mut best = (REACH, None);
-    for (car, at) in cars {
-        for (seat, z) in [(Seat::Driver, -0.3), (Seat::Gunner, 1.7)] {
-            if car.seat(seat).is_some() {
+    for (car, at, wheels) in cars {
+        let Ride { half, doors, .. } = car.ride();
+        for (seat, z) in [(Seat::Driver, doors[0]), (Seat::Gunner, doors[1])] {
+            let shut = seat == Seat::Driver && car.stranger && wheels.speed.abs() > SLOW * 0.9;
+            if car.seat(seat).is_some() || shut {
                 continue;
             }
             // From the side of the car, not from its middle.
             let local = at.rotation.inverse() * (feet - at.translation);
-            let away = Vec3::new((local.x.abs() - 0.9).max(0.0), local.y / 2.0, local.z - z);
+            let away = Vec3::new(
+                (local.x.abs() - half.x).max(0.0),
+                local.y / 2.0,
+                local.z - z,
+            );
             let away = away.length() / if seat == Seat::Gunner { 1.0 } else { 1.15 };
             if away < best.0 {
                 best = (away, Some((car.id, seat)));
@@ -672,7 +694,7 @@ fn pedals(
             }
             Some(Seat::Gunner) => {
                 trigger.0 = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3
-                    || held(GamepadButton::RightTrigger);
+                    || (held(GamepadButton::RightTrigger) && !seat.rides_along());
             }
             None => trigger.0 = axis(&gamepads, GamepadButton::RightTrigger2) > 0.3,
         }
@@ -689,7 +711,7 @@ fn look(
     arms: Res<Arms>,
     mut fired: MessageReader<Fired>,
     guards: Query<(&Guard, &Transform)>,
-    mut players: Query<&mut FirstPerson>,
+    mut players: Query<(&mut FirstPerson, &Transform), Without<Guard>>,
 ) {
     let dt = time.delta_secs();
     let kick: f32 = fired
@@ -701,7 +723,7 @@ fn look(
             Gun::Pistol => 0.01,
         })
         .sum();
-    for mut fp in &mut players {
+    for (mut fp, camera) in &mut players {
         let playing = playing(&net, &menu);
         let mut stick: Vec2 = gamepads.iter().map(|g| deadzone(g.right_stick())).sum();
         if !playing {
@@ -709,25 +731,27 @@ fn look(
         }
         // Finer around the middle, to aim.
         stick *= 0.35 + 0.65 * stick.length().min(1.0);
+        // On foot, or riding along.
+        let armed = seat.0.is_none() || seat.rides_along();
         let seat = seat.0.map(|s| s.2);
         let zoom = match seat {
             Some(Seat::Driver) => 0.0,
             _ if fp.force_zoom => 1.0,
-            None if arms.reloading > 0.0 => 0.0,
+            _ if armed && arms.reloading > 0.0 => 0.0,
             _ if playing => axis(&gamepads, GamepadButton::LeftTrigger2),
             _ => 0.0,
         };
         fp.zoom += (zoom - fp.zoom) * (1.0 - (-14.0 * dt).exp());
-        let slower = match (seat, arms.held) {
-            (None, Gun::Rifle) => 0.87,
-            (None, _) => 0.4,
+        let slower = match (armed, arms.held) {
+            (true, Gun::Rifle) => 0.87,
+            (true, _) => 0.4,
             _ => 0.6,
         };
         let mut speed = LOOK_SPEED * (1.0 - slower * fp.zoom);
         // Easier to stay on a guard than to get there: sticks are not mice.
-        if seat.is_none() {
+        if armed {
             let look = Quat::from_euler(EulerRot::YXZ, fp.yaw, fp.pitch, 0.0) * Vec3::NEG_Z;
-            let eyes = fp.feet + Vec3::Y * fp.eyes;
+            let eyes = camera.translation;
             let on_one = guards
                 .iter()
                 .filter(|g| g.0.mood != Mood::Dead)
@@ -881,7 +905,7 @@ fn place_camera(
     shake: Res<Shake>,
     arms: Res<Arms>,
     space: SpatialQuery,
-    cars: Query<(&Transform, &Wheels), With<Car>>,
+    cars: Query<(&Transform, &Wheels, &Car)>,
     mut players: Query<(&mut FirstPerson, &mut Transform, &mut Projection), Without<Car>>,
 ) {
     let dt = time.delta_secs();
@@ -891,29 +915,35 @@ fn place_camera(
     let mut fov = FOV;
     let look = Quat::from_euler(EulerRot::YXZ, fp.yaw, fp.pitch, 0.0);
     let car = seat.0.and_then(|s| Some((s, cars.get(s.0).ok()?)));
+    let aimed = match arms.held {
+        Gun::Rifle => SCOPE_FOV,
+        _ => AIMED_FOV,
+    };
     match car {
         None => {
             camera.rotation = look;
             camera.translation = fp.feet + Vec3::Y * fp.eyes;
-            let aimed = match arms.held {
-                Gun::Rifle => SCOPE_FOV,
-                _ => AIMED_FOV,
-            };
             fov = FOV.lerp(aimed, fp.zoom);
         }
-        Some(((_, _, Seat::Gunner), (car, _))) => {
+        Some(((_, _, Seat::Gunner), (car, _, kind))) => {
             // The gun keeps pointing the same way however the car turns and
             // bounces; only the place moves, and that softly.
-            let gun = *car * (model::GUN - Vec3::Y * RIDE_HEIGHT);
+            let ride = kind.ride();
+            let (gun, eye, close) = match ride.armed {
+                true => (model::GUN, look * GUNNER_EYE, ZOOMED_FOV),
+                false => (ride.rider + Vec3::Y * RIDER_EYES, Vec3::ZERO, aimed),
+            };
+            let gun = *car * (gun - Vec3::Y * RIDE_HEIGHT);
             let height = fp.height.unwrap_or(gun.y);
             let height = height + (gun.y - height) * (1.0 - (-14.0 * dt).exp());
             let height = height.clamp(gun.y - 0.3, gun.y + 0.3);
             fp.height = Some(height);
             camera.rotation = look;
-            camera.translation = gun.with_y(height) + look * GUNNER_EYE;
-            fov = FOV.lerp(ZOOMED_FOV, fp.zoom);
+            camera.translation = gun.with_y(height) + eye;
+            fov = FOV.lerp(close, fp.zoom);
         }
-        Some(((_, _, Seat::Driver), (car, wheels))) => {
+        Some(((_, _, Seat::Driver), (car, wheels, kind))) => {
+            let ride = kind.ride();
             fov += 12.0 * (wheels.speed / 32.0).clamp(0.0, 1.0);
             let yaw = heading(car);
             if options.chase {
@@ -925,20 +955,22 @@ fn place_camera(
                     fp.pitch * 0.8 - 0.16,
                     0.0,
                 );
-                let middle = car.translation + Vec3::Y * 1.5;
+                // Over the roof, and further back behind a longer one.
+                let middle = car.translation + Vec3::Y * (ride.height - 0.5).max(1.3);
+                let far = 4.75 + ride.half.y;
                 let back = turn * Vec3::Z;
                 let filter = SpatialQueryFilter::from_mask(Layer::Ground);
                 let room = Dir3::new(back)
                     .ok()
-                    .and_then(|d| space.cast_ray(middle, d, 7.3, true, &filter))
-                    .map_or(7.0, |hit| (hit.distance - 0.3).max(1.0));
+                    .and_then(|d| space.cast_ray(middle, d, far + 0.3, true, &filter))
+                    .map_or(far, |hit| (hit.distance - 0.3).max(1.0));
                 camera.translation = middle + back * room;
                 camera.rotation = turn;
             } else {
                 // Lean with the car, but less than it does.
                 let level = Quat::from_rotation_y(yaw);
                 camera.rotation = level.slerp(car.rotation, 0.55) * look;
-                camera.translation = *car * (DRIVER_EYE - Vec3::Y * RIDE_HEIGHT);
+                camera.translation = *car * (ride.driver - Vec3::Y * RIDE_HEIGHT);
             }
         }
     }

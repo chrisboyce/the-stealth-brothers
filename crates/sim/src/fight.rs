@@ -3,7 +3,7 @@
 //! keeps count of the wounds and of what is broken.
 
 use crate::autopilot;
-use crate::car::Wheels;
+use crate::car::{RIDE_HEIGHT, Wheels};
 use crate::depot::{self, Alarm, Depot, GateGone, Site, TANK_RADIUS, TANKS};
 use crate::fleet::{AutoPilot, Car, Home, Knocks, Mine, MySeat, ParkAgain, Seat};
 use crate::guards::{Guard, Mood};
@@ -355,10 +355,15 @@ fn shoot(
     let mut next = *arms;
     next.wait = (next.wait - dt).max(0.0);
     let speed = (view.0.position - std::mem::replace(&mut *was, view.0.position)).length() / dt;
-    let calm = if speed > 1.0 { 0.45 } else { 0.0 };
+    // Whoever rides along holds on well.
+    let calm = match speed > 1.0 {
+        true if seat.0.is_some() => 0.2,
+        true => 0.45,
+        false => 0.0,
+    };
     next.shaky += (calm - next.shaky) * (1.0 - (-7.0 * dt).exp());
     next.go_down(!is_up(&me));
-    if seat.0.is_some() {
+    if seat.0.is_some() && !seat.rides_along() {
         next.reloading = 0.0;
         arms.set_if_neq(next);
         return;
@@ -387,7 +392,7 @@ fn shoot(
             0.0,
         );
         let towards = Dir3::new(look * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
-        let (to, struck) = aim.trace(view.0.position, towards, None);
+        let (to, struck) = aim.trace(view.0.position, towards, seat.0.map(|s| s.0));
         let gun = next.held;
         fired.write(Fired {
             hit: struck.is_some(),
@@ -480,7 +485,7 @@ fn crash(
     time: Res<Time>,
     seat: Res<MySeat>,
     mut depots: Query<(&Depot, &Site, &mut GateGone)>,
-    cars: Query<(&Transform, &LinearVelocity), With<Car>>,
+    cars: Query<(&Car, &Transform, &LinearVelocity)>,
     guards: Query<(&Guard, &Transform), Without<Car>>,
     mut acts: MessageWriter<Act>,
     mut told: Local<[f32; 2]>,
@@ -488,14 +493,17 @@ fn crash(
     for t in &mut *told {
         *t -= time.delta_secs();
     }
-    let Some((at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) else {
+    let Some((car, at, velocity)) = seat.drives().and_then(|c| cars.get(c).ok()) else {
         return;
     };
+    let half = car.ride().half;
     let speed = velocity.length();
     if speed > 4.0 && told[0] <= 0.0 {
         for (guard, place) in &guards {
             let local = at.rotation.inverse() * (place.translation - at.translation);
-            let under = local.x.abs() < 1.25 && local.z.abs() < 2.7 && local.y.abs() < 1.6;
+            let under = local.x.abs() < half.x + 0.35
+                && local.z.abs() < half.y + 0.45
+                && local.y.abs() < 1.6;
             if under && !matches!(guard.mood, Mood::Dead | Mood::Riding) {
                 acts.write(Act::HitGuard {
                     guard: guard.id,
@@ -506,7 +514,7 @@ fn crash(
             }
         }
     }
-    let nose = at.translation + velocity.0.normalize_or_zero() * (2.4 + speed * 0.1);
+    let nose = at.translation + velocity.0.normalize_or_zero() * (half.y + 0.15 + speed * 0.1);
     let here = depots.iter_mut().find(|d| d.1.distance(nose) < 1.0);
     let Some((depot, site, mut gone)) = here else {
         return;
@@ -576,11 +584,16 @@ pub(crate) fn eyes(
 ) -> Option<(Vec3, Option<Entity>)> {
     let seat = cars
         .iter()
-        .find_map(|(e, car, at, _)| Some((e, at, car.seat_of(player)?)));
+        .find_map(|(e, car, at, _)| Some((e, at, car, car.seat_of(player)?)));
     // In a car the camera may be somewhere behind it.
-    if let Some((car, at, seat)) = seat {
-        let up = if seat == Seat::Gunner { 1.5 } else { 1.0 };
-        return Some((*at * Vec3::new(0.0, up, 0.3), Some(car)));
+    if let Some((entity, at, car, seat)) = seat {
+        let ride = car.ride();
+        let eyes = match seat {
+            _ if ride.armed => Vec3::new(0.0, if seat == Seat::Gunner { 1.5 } else { 1.0 }, 0.3),
+            Seat::Driver => ride.driver - Vec3::Y * RIDE_HEIGHT,
+            Seat::Gunner => ride.rider + Vec3::Y * (1.6 - RIDE_HEIGHT),
+        };
+        return Some((*at * eyes, Some(entity)));
     }
     let view = if local {
         Some(mine.0)

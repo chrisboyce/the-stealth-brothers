@@ -18,8 +18,8 @@ use tsb_sim::{Car, GRAVITY, MySeat, Wheels, course};
 
 /// Slower than this, a car only leans on things.
 const FAST: f32 = 2.5;
-/// Half of a car, and a little.
-const CAR: Vec2 = Vec2::new(1.0, 2.35);
+/// A car reaches this much further than it is wide and long.
+const MORE: f32 = 0.1;
 /// Crops are pressed flat in squares of this size.
 const SQUARE: f32 = 2.0;
 const MOST_BITS: usize = 160;
@@ -197,12 +197,15 @@ fn square_at(n: usize) -> Vec3 {
 }
 
 /// The small squares of a patch that a car stands on, as bits. `car` is the
-/// car as seen from the patch.
-fn squares_under(car: &GlobalTransform) -> u16 {
+/// car as seen from the patch, and `half` its half width and length.
+fn squares_under(car: &GlobalTransform, half: Vec2) -> u16 {
     let mut out = 0;
+    let (wide, long) = (half.x - 0.1, half.y - 0.45);
     // Close enough together to find every square.
-    for ahead in [-1.8, 0.0, 1.8] {
-        for side in [-0.8, 0.8] {
+    let steps = (long / SQUARE).ceil() as i32;
+    for step in -steps..=steps {
+        let ahead = step as f32 / steps as f32 * long;
+        for side in [-wide, wide] {
             let at = car.transform_point(Vec3::new(side, -RIDE_HEIGHT, ahead));
             let [i, j] = [at.x, at.z].map(|v| ((v + PATCH / 2.0) / SQUARE).floor() as i32);
             if (0..4).contains(&i) && (0..4).contains(&j) && at.y.abs() < 2.0 {
@@ -213,10 +216,12 @@ fn squares_under(car: &GlobalTransform) -> u16 {
     out
 }
 
-/// Cars that move, and how fast.
-fn rolling<'a>(cars: impl Iterator<Item = (&'a Wheels, &'a Transform)>) -> Vec<(Transform, Vec3)> {
-    cars.filter(|(wheels, at)| wheels.speed.abs() > FAST && !course::is_here(at.translation))
-        .map(|(wheels, at)| (*at, at.forward() * wheels.speed))
+/// Cars that move, how fast, and half of their width and length.
+fn rolling<'a>(
+    cars: impl Iterator<Item = (&'a Car, &'a Wheels, &'a Transform)>,
+) -> Vec<(Transform, Vec3, Vec2)> {
+    cars.filter(|(_, wheels, at)| wheels.speed.abs() > FAST && !course::is_here(at.translation))
+        .map(|(car, wheels, at)| (*at, at.forward() * wheels.speed, car.ride().half))
         .collect()
 }
 
@@ -224,7 +229,7 @@ fn hit(
     mut commands: Commands,
     mut smashed: ResMut<Smashed>,
     paint: Res<Paint>,
-    cars: Query<(&Wheels, &Transform), With<Car>>,
+    cars: Query<(&Car, &Wheels, &Transform)>,
     mine: Res<MyView>,
     seat: Res<MySeat>,
     friends: Query<&Shown, With<Player>>,
@@ -242,10 +247,10 @@ fn hit(
     for (entity, loose, place, there, tile) in &standing {
         let at = there.translation();
         let wide = loose.kind.radius();
-        let by_car = cars.iter().find_map(|(car, velocity)| {
+        let by_car = cars.iter().find_map(|(car, velocity, half)| {
             let to = car.rotation.inverse() * (at - car.translation);
-            let touches = to.x.abs() < CAR.x + wide * 0.8
-                && to.z.abs() < CAR.y + wide * 0.8
+            let touches = to.x.abs() < half.x + MORE + wide * 0.8
+                && to.z.abs() < half.y + MORE + wide * 0.8
                 && (-2.6..1.2).contains(&to.y);
             touches.then_some(*velocity)
         });
@@ -303,7 +308,7 @@ fn press(
     mut commands: Commands,
     mut smashed: ResMut<Smashed>,
     paint: Res<Paint>,
-    cars: Query<(&Wheels, &Transform), With<Car>>,
+    cars: Query<(&Car, &Wheels, &Transform)>,
     patches: Query<(Entity, &Patch, &Transform, &GlobalTransform, &ChildOf)>,
     flying: Query<(), With<Flying>>,
     mut smashes: MessageWriter<Smash>,
@@ -311,12 +316,12 @@ fn press(
     let cars = rolling(cars.iter());
     let mut room = MOST_BITS.saturating_sub(flying.iter().len());
     for (entity, patch, place, at, tile) in &patches {
-        for (car, velocity) in &cars {
-            if at.translation().distance_squared(car.translation) > 81.0 {
+        for (car, velocity, half) in &cars {
+            if at.translation().distance_squared(car.translation) > (half.y + 6.7).powi(2) {
                 continue;
             }
             let seen = GlobalTransform::from(at.affine().inverse() * car.compute_affine());
-            let under = squares_under(&seen);
+            let under = squares_under(&seen, *half);
             let known = smashed.pressed.get(&patch.place).copied().unwrap_or(0);
             let new = under & !known;
             if new == 0 {
@@ -399,7 +404,7 @@ mod tests {
     fn a_car_presses_the_squares_it_stands_on() {
         let on = |x, z| {
             let at = Transform::from_xyz(x, RIDE_HEIGHT, z);
-            squares_under(&GlobalTransform::from(at))
+            squares_under(&GlobalTransform::from(at), Vec2::new(0.9, 2.25))
         };
         // In the middle: the four squares there, and those before and behind.
         assert_eq!(on(0.0, 0.0), 0b0110_0110_0110_0110 & 0b0000_1111_1111_0000);

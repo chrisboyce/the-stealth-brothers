@@ -13,27 +13,12 @@ use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 use tsb_net::{MyView, NetCommand, NetPlugin, Options, Origin, View};
 
-struct Trip(App, #[allow(dead_code)] Turn);
+pub(crate) struct Trip(pub(crate) App, #[allow(dead_code)] Turn);
 
 impl Trip {
     /// Player 0 at the wheel of the first car.
     fn new(map: u32) -> Self {
-        let turn = Turn::wait(false);
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        add_headless_basics(&mut app);
-        app.add_plugins((NetPlugin(Options::new(None)), SimPlugin))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-                1.0 / STEPS,
-            )))
-            .insert_resource(NextMap(Some(map)));
-        app.finish();
-        app.cleanup();
-        app.world_mut().write_message(NetCommand::Host);
-        let mut trip = Self(app, turn);
-        trip.run(3);
-        trip.stand(208.0);
-        trip.run(60);
+        let mut trip = Self::on_foot(map, 0.0);
         let nearest = |trip: &mut Self| {
             let here = trip.0.world().resource::<MyView>().0.position;
             let world = trip.0.world_mut();
@@ -52,14 +37,36 @@ impl Trip {
         trip
     }
 
-    fn run(&mut self, frames: u32) {
+    /// Beside the start of the highway.
+    pub(crate) fn on_foot(map: u32, busy: f32) -> Self {
+        let turn = Turn::wait(false);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        add_headless_basics(&mut app);
+        app.add_plugins((NetPlugin(Options::new(None)), SimPlugin))
+            .insert_resource(traffic::Traffic(busy))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                1.0 / STEPS,
+            )))
+            .insert_resource(NextMap(Some(map)));
+        app.finish();
+        app.cleanup();
+        app.world_mut().write_message(NetCommand::Host);
+        let mut trip = Self(app, turn);
+        trip.run(3);
+        trip.stand(208.0);
+        trip.run(60);
+        trip
+    }
+
+    pub(crate) fn run(&mut self, frames: u32) {
         for _ in 0..frames {
             self.0.update();
         }
     }
 
     /// Beside the road.
-    fn stand(&mut self, along: f64) {
+    pub(crate) fn stand(&mut self, along: f64) {
         let world = self.0.world_mut();
         let (land, origin) = (world.resource::<Land>(), world.resource::<Origin>());
         let z = land.lane(along, true) + 9.0;
@@ -67,7 +74,7 @@ impl Trip {
         world.resource_mut::<MyView>().0.position = at;
     }
 
-    fn along(&self) -> f64 {
+    pub(crate) fn along(&self) -> f64 {
         let x = self.0.world().resource::<MyView>().0.position.x;
         self.0.world().resource::<Origin>().along(x)
     }
@@ -230,7 +237,7 @@ fn there_is_ground_everywhere_around_the_player() {
 }
 
 impl Two {
-    fn beside_road(&mut self, i: usize, along: f64) {
+    pub(crate) fn beside_road(&mut self, i: usize, along: f64) {
         let world = self.app(i).world_mut();
         let (land, origin) = (world.resource::<Land>(), world.resource::<Origin>());
         let z = land.lane(along, true) + 9.0;
