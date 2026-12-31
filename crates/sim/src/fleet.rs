@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use tsb_net::{
     LocalPlayer, Motion, Moving, Net, Phase, Player, PlayerSystems, SEND_EVERY, Senders,
@@ -196,6 +196,10 @@ pub struct SendDelay {
     /// Up to this much more, different every time.
     pub jitter: Duration,
 }
+
+/// How often to tell about a car that stands still. Any slower, and others
+/// would see it start to move late.
+const RESTING: Duration = Duration::from_millis(95);
 
 /// On the host: a car that drives itself, such as the guards' truck. Nobody
 /// can get in meanwhile.
@@ -735,14 +739,23 @@ fn tell_news(
     >,
     mut messages: MessageWriter<MyCar>,
     mut held: Local<VecDeque<(Duration, MyCar)>>,
+    mut told: Local<HashMap<u8, Duration>>,
 ) {
     if !net.phase().in_game() {
         held.clear();
+        told.clear();
         return;
     }
     let now = time.elapsed();
     let host = net.phase() == Phase::Hosting;
     for (car, _, at, velocity, spin, wheels, effort, knocks) in &cars {
+        // Free relays do not like much traffic, and most cars just stand there.
+        let rests = car.driver.is_none() && velocity.length() < 0.05 && spin.length() < 0.05;
+        let last = told.entry(car.id).or_default();
+        if rests && now.saturating_sub(*last) < RESTING {
+            continue;
+        }
+        *last = now;
         let news = CarNews {
             driver: car.driver,
             // Never 0, which is a car nobody has spoken about yet.
