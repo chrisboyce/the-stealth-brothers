@@ -416,7 +416,7 @@ How it works:
 - Farmland has fields, barns, silos and wind turbines. Corn and sunflowers hide people from guards; wheat is too low. Mountains have forests, log cabins and lookout towers. The coast has the sea on one side, palms, boats and lighthouses. The sea slows cars and pushes them back to the beach.
 - Things to drive through stand along the road: bales, fruit stands, scarecrows, rails, logs, boxes, cones, parasols, tumbleweeds. Crops are pressed flat (`smash.rs`). They are only for show: each Deck works them out from where the cars are, nothing is sent, and they do not slow a car.
 - This is protocol 6, so both Decks must be updated together.
-- Not in yet: depots keep their desert ground in every biome, and there is no kind of base that belongs to a biome.
+- Depots have the ground, grass and plants of the land around them since M6.2. There is no kind of base yet that belongs to a biome.
 
 - [x] The land is the same for both players, roads stay out of the sea and every biome has its own things (tests)
 - [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures`, CDeck and ODeck, middle frame: highway at top speed 5.0 and 5.3 ms (99% under 7.7, a few single frames of 18 to 27), standing beside the road in a biome 4.5 to 5.2, depot 4.9 and 4.9, a jeep going through corn seen from inside the corn 7.8 and 5.9. The drive goes through mountains and farmland only; the coast was measured standing still

@@ -4,10 +4,12 @@
 //!
 //! Places are given as on the paper plan: metres, `x` along the road and `y`
 //! away from the ridge. There are many along the highway ([`crate::land`]),
-//! all the same, each at its own [`Site`]. Every device builds them from the
+//! each at its own [`Site`], all the same but for the ground and what grows on
+//! it, which are as around them. Every device builds them from the
 //! same numbers. Only what changes ([`Depot`]) is sent.
 
 use crate::Layer;
+use crate::biome::{BIOMES, Biome};
 use crate::course::{Plant, Ramp, noise, random, smoothstep};
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -73,6 +75,8 @@ pub struct Site {
     pub x: f32,
     pub z: f32,
     pub turned: bool,
+    /// The land around it.
+    pub biome: Biome,
 }
 
 impl Site {
@@ -165,6 +169,20 @@ pub fn in_gully(at: Vec2) -> f32 {
     // Walk in and out at the ends.
     let ends = (way / 9.0).min((long - way) / 7.0).clamp(0.0, 1.0);
     ((2.6 - off) / 1.6).clamp(0.0, 1.0) * ends
+}
+
+/// How bare people and cars keep the ground, from 0 to 1.
+pub fn trampled(at: Vec2) -> f32 {
+    let near = |rect: Rect| at.distance(at.clamp(rect.min, rect.max));
+    let drive = Rect::new(71.0, 80.0, 79.0, 98.0);
+    let bare = 1.0 - (near(YARD) - 1.0) / 6.0;
+    let worn = 1.0 - near(drive) / 3.0;
+    bare.max(worn).max(in_gully(at) * 4.0).clamp(0.0, 1.0)
+}
+
+/// Whether grass may grow here. Not in front of somebody who lies on the ridge.
+pub(crate) fn has_grass(at: Vec2) -> bool {
+    trampled(at) < 0.3 && !Rect::new(40.0, 6.0, 64.0, 40.0).contains(at)
 }
 
 /// Of the land, as drawn from the plan. The ground is made of flat triangles,
@@ -404,8 +422,18 @@ pub fn bank() -> Ramp {
 }
 
 /// Rocks and bushes to hide behind, and a few trees. None where people drive,
-/// or in the way of the guards' and the shooter's eyes.
-pub fn plants() -> Vec<(Plant, Transform)> {
+/// or in the way of the guards' and the shooter's eyes. They stand at the same
+/// places in every biome, so that there is as much to hide behind.
+pub fn plants(biome: Biome) -> Vec<(Plant, Transform)> {
+    // Up to which number it is a tree, and up to which a rock.
+    let (tree, trees, rocks) = match biome {
+        Biome::Desert => (Plant::Pine, 0.06, 0.4),
+        Biome::Farm => (Plant::Oak, 0.13, 0.38),
+        Biome::Mountain => (Plant::Pine, 0.4, 0.68),
+        Biome::Coast => (Plant::Palm, 0.2, 0.5),
+    };
+    // Leaves stop no looks, but nobody could tell from the ridge.
+    let no_trees = Rect::new(38.0, 8.0, 125.0, 100.0);
     let keep_out = [
         YARD.inflate(5.0),
         Rect::new(-60.0, 62.0, 268.0, 86.0),
@@ -421,8 +449,8 @@ pub fn plants() -> Vec<(Plant, Transform)> {
             let r = |salt: u32| random(i, 7, 200 + salt);
             let at = FROM + (TO - FROM) * Vec2::new(r(0), r(1));
             let kind = match r(2) {
-                k if k < 0.06 => Plant::Pine,
-                k if k < 0.4 => Plant::Rock,
+                k if k < trees && (biome == Biome::Desert || !no_trees.contains(at)) => tree,
+                k if (trees..rocks).contains(&k) => Plant::Rock,
                 _ => Plant::Bush,
             };
             let clear = !keep_out.iter().any(|k| k.contains(at))
@@ -526,6 +554,8 @@ fn make_way(
 #[derive(Resource)]
 pub(crate) struct Walls {
     plain: Vec<(Collider, Transform)>,
+    /// By biome.
+    plants: [Vec<(Collider, Transform)>; BIOMES.len()],
     parts: Vec<(Kind, Collider, Transform)>,
 }
 
@@ -534,9 +564,6 @@ impl Default for Walls {
         let mut plain = vec![(solid_ground(triangles()), Transform::default())];
         let bank = bank();
         plain.extend(Collider::convex_hull(&bank.points()).map(|c| (c, bank.at)));
-        for (plant, at) in plants() {
-            plain.extend(plant.collider(at));
-        }
         let part = |solid: Solid| {
             let Vec3 { x, y, z } = solid.size;
             let shape = match solid.kind {
@@ -545,8 +572,13 @@ impl Default for Walls {
             };
             (solid.kind, shape, Transform::from_translation(solid.at))
         };
+        let plants = BIOMES.map(|biome| {
+            let all = plants(biome).into_iter();
+            all.filter_map(|(plant, at)| plant.collider(at)).collect()
+        });
         Self {
             plain,
+            plants,
             parts: solids().into_iter().map(part).collect(),
         }
     }
@@ -556,7 +588,7 @@ impl Walls {
     pub fn spawn(&self, commands: &mut Commands, site: &Site) {
         let (to, of) = (site.transform(), Of(site.section));
         let layers = |layer| CollisionLayers::new(layer, LayerMask::ALL);
-        for (shape, at) in &self.plain {
+        for (shape, at) in self.plain.iter().chain(&self.plants[site.biome as usize]) {
             commands.spawn((
                 of,
                 RigidBody::Static,
@@ -616,6 +648,7 @@ mod tests {
                 x: 300.0,
                 z: 2000.0,
                 turned,
+                biome: Biome::Desert,
             };
             let there = site.place(YARD.min, 0.0);
             assert!(site.on_plan(there).distance(YARD.min) < 0.001);

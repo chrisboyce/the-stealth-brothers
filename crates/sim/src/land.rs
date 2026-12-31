@@ -414,7 +414,7 @@ pub struct Look {
     /// Metres to the edge of the nearest road.
     pub off_road: f32,
     pub height: f32,
-    /// Metres to the depot's land, which is bare all around.
+    /// Metres to the depot's land, which has no fields.
     pub depot: f32,
     pub mix: Blend,
     pub field: Option<Field>,
@@ -453,6 +453,25 @@ pub fn section_start(k: i32) -> f64 {
 pub fn tile_at(along: f64, z: f32) -> IVec2 {
     let i = (along / f64::from(TILE)).floor() as i32;
     IVec2::new(i, (z / TILE).floor() as i32)
+}
+
+/// From a section to the plan of the depot in it: the highway's Z there, and
+/// whether the yard is on the +Z side.
+fn on_plan(at: Vec2, middle: f32, right: bool) -> Vec2 {
+    let turned = if right { -1.0 } else { 1.0 };
+    Vec2::new(
+        104.0 + (at.x - (DEPOT_FROM + DEPOT_TO) / 2.0) * turned,
+        HIGHWAY_ON_PLAN - (at.y - middle) * turned,
+    )
+}
+
+/// And back.
+fn off_plan(plan: Vec2, middle: f32, right: bool) -> Vec2 {
+    let turned = if right { -1.0 } else { 1.0 };
+    Vec2::new(
+        (DEPOT_FROM + DEPOT_TO) / 2.0 + (plan.x - 104.0) * turned,
+        middle + (HIGHWAY_ON_PLAN - plan.y) * turned,
+    )
 }
 
 fn mix_of(a: f32, b: f32, t: f32) -> f32 {
@@ -960,7 +979,26 @@ impl World {
             x: start + middle - turned * 104.0,
             z: z + turned * HIGHWAY_ON_PLAN,
             turned: right,
+            biome: self.mix(section_start(k) + f64::from(middle)).most(),
         })
+    }
+
+    /// What decides the colour of the ground at a place on a depot's plan, and
+    /// where it is on the map.
+    pub fn look_at_depot(&self, k: i32, plan: Vec2) -> (Vec2, Look) {
+        let section = self.section(k);
+        let at = section
+            .depot
+            .map_or(plan, |(middle, right)| off_plan(plan, middle, right));
+        let along = section_start(k) + f64::from(at.x);
+        let look = Look {
+            off_road: section.off_road(at.x, at.y),
+            height: depot::height(plan),
+            depot: 0.0,
+            mix: self.mix_at(along, at.y),
+            field: None,
+        };
+        (Vec2::new((along % 8192.0) as f32, at.y), look)
     }
 
     /// The gentle hills that roads lie on. Level at a depot.
@@ -1023,13 +1061,8 @@ impl World {
         if let (Some(land), Some((middle, right))) = (section.depot_land(), section.depot) {
             let at = Vec2::new(x, z);
             if land.contains(at) {
-                let turned = if right { -1.0 } else { 1.0 };
-                let plan = Vec2::new(
-                    104.0 + (x - (DEPOT_FROM + DEPOT_TO) / 2.0) * turned,
-                    HIGHWAY_ON_PLAN - (z - middle) * turned,
-                );
                 return Spot {
-                    height: depot::height(plan),
+                    height: depot::height(on_plan(at, middle, right)),
                     off_road,
                 };
             }
@@ -1547,12 +1580,14 @@ impl World {
                 let bare = self
                     .field(along, z)
                     .is_some_and(|(f, lane)| !lane && f != Field::Pasture);
-                let in_depot = section
-                    .depot_land()
-                    .is_some_and(|land| distance(land, Vec2::new(x, z)) < 1.0);
+                let at = Vec2::new(x, z);
+                let cleared = section.depot.is_some_and(|(middle, right)| {
+                    section.depot_land().is_some_and(|land| land.contains(at))
+                        && !depot::has_grass(on_plan(at, middle, right))
+                });
                 let spot = self.spot_in(&section, along, x, z);
                 let wet = spot.height < WATER + 1.5 && self.sea(along) != 0.0;
-                if bare || in_depot || wet || spot.off_road < 1.2 {
+                if bare || cleared || wet || spot.off_road < 1.2 {
                     return None;
                 }
                 let at = Transform::from_xyz(dx, spot.height - 0.05, dz)
@@ -1762,6 +1797,12 @@ mod tests {
                 turned[usize::from(site.turned)] = true;
                 // The road on the plan is where the generated one leads.
                 let lane = site.place(Vec2::new(-60.0, 74.0), 0.0);
+                // Its colours are those of the place where it stands.
+                let plan = Vec2::new(70.0, 99.0);
+                let on_map = world.look_at_depot(k, plan).0;
+                let there = site.place(plan, 0.0);
+                let along = (origin.along(there.x) % 8192.0) as f32;
+                assert!(on_map.distance(Vec2::new(along, there.z)) < 0.01);
                 let (_, x) = split(origin.along(lane.x));
                 let section = world.section(k);
                 let road = section.roads.iter().find(|r| r.kind == RoadKind::Loop);

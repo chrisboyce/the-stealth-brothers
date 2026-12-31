@@ -35,7 +35,7 @@ use tsb_sim::{
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 74] = [
+const SCRIPT: [(u32, &str, Scene); 86] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -220,6 +220,19 @@ const SCRIPT: [(u32, &str, Scene); 74] = [
     (8780, "traffic-91-behind", Scene::Vehicle(9, Side::Behind)),
     (8860, "traffic-92-out", Scene::Vehicle(6, Side::Out)),
     (8940, "traffic-93-all", Scene::Vehicle(0, Side::All)),
+    // A depot in every biome: from the air, from the ridge, and at the gate.
+    (9040, "base-1-desert-a", Scene::Base(Biome::Desert, 0)),
+    (9080, "base-1-desert-b", Scene::Base(Biome::Desert, 1)),
+    (9120, "base-1-desert-c", Scene::Base(Biome::Desert, 2)),
+    (9240, "base-2-farm-a", Scene::Base(Biome::Farm, 0)),
+    (9280, "base-2-farm-b", Scene::Base(Biome::Farm, 1)),
+    (9320, "base-2-farm-c", Scene::Base(Biome::Farm, 2)),
+    (9440, "base-3-mountain-a", Scene::Base(Biome::Mountain, 0)),
+    (9480, "base-3-mountain-b", Scene::Base(Biome::Mountain, 1)),
+    (9520, "base-3-mountain-c", Scene::Base(Biome::Mountain, 2)),
+    (9640, "base-4-coast-a", Scene::Base(Biome::Coast, 0)),
+    (9680, "base-4-coast-b", Scene::Base(Biome::Coast, 1)),
+    (9720, "base-4-coast-c", Scene::Base(Biome::Coast, 2)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -244,6 +257,8 @@ enum Scene {
         chase: bool,
     },
     Biome(Biome, View),
+    /// The first depot there, from one of [`BASE_VIEWS`].
+    Base(Biome, usize),
     /// A car through one of these, or through corn.
     Smash(Option<LooseKind>),
     /// Something with a stranger in it, that stands on the road.
@@ -261,6 +276,13 @@ enum Side {
     /// Not one but all of them, in a row.
     All,
 }
+
+/// On the depot's plan: from where, how high up, and what to look at.
+const BASE_VIEWS: [(Vec2, f32, Vec2); 3] = [
+    (Vec2::new(10.0, -20.0), 45.0, Vec2::new(85.0, 90.0)),
+    (Vec2::new(44.0, 12.0), 0.0, Vec2::new(75.0, 110.0)),
+    (Vec2::new(78.0, 70.0), 0.0, Vec2::new(66.0, 108.0)),
+];
 
 /// Where [`Scene::Vehicle`] is along the road.
 const PARKED: f64 = 420.0;
@@ -520,7 +542,9 @@ fn act(
             let (at, far) = match what {
                 Near::Jeep => (plan::CARS[0].1, Vec2::new(3.0, 2.6)),
                 Near::Rock => {
-                    let rocks = plan::plants().into_iter().filter(|p| p.0 == Plant::Rock);
+                    let rocks = plan::plants(site.biome)
+                        .into_iter()
+                        .filter(|p| p.0 == Plant::Rock);
                     let near = rocks.map(|p| Vec2::new(p.1.translation.x, -p.1.translation.z));
                     let gate = Vec2::new(80.0, 60.0);
                     let first = near.min_by(|a, b| a.distance(gate).total_cmp(&b.distance(gate)));
@@ -574,6 +598,21 @@ fn act(
                 let at = land.on_ground(along, z, &origin) + Vec3::Y * up;
                 for mut fp in &mut players {
                     fp.put(at, at + Vec3::Y * 1.7 + look);
+                }
+            }
+            None
+        }
+        Scene::Base(biome, view) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            let site = (0..400)
+                .filter_map(|k| land.site(k, &origin))
+                .find(|s| s.biome == *biome);
+            let (from, up, to) = BASE_VIEWS[*view];
+            for mut fp in &mut players {
+                if let Some(site) = site {
+                    fp.put(site.on_ground(from) + Vec3::Y * up, site.on_ground(to));
                 }
             }
             None

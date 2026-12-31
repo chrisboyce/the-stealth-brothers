@@ -3,14 +3,19 @@
 
 use crate::cars::Shake;
 use crate::detail::Detail;
+use crate::highway::depot_ground;
 use crate::model::{self, Part, Stuff};
 use crate::part::Dye;
 use crate::player::{EYE_HEIGHT, FirstPerson};
+use crate::scenery;
 use crate::surface::Paint;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tsb_net::{LocalPlayer, Origin};
+use tsb_sim::biome::{BIOMES, Biome};
 use tsb_sim::course::{Plant, random};
 use tsb_sim::depot::{self, Depot, Kind, Of};
 use tsb_sim::fight::{Arms, Gun, Life, Slash};
@@ -28,7 +33,14 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostStartup, make_hands)
         .add_systems(
             Update,
-            (draw_depots, show_what_stands, dress_guards, pose_guards).chain(),
+            (
+                draw_depots,
+                lay_ground,
+                show_what_stands,
+                dress_guards,
+                pose_guards,
+            )
+                .chain(),
         )
         .add_systems(Update, move_hands.after(tsb_sim::fight::FightSystems));
 }
@@ -40,20 +52,25 @@ struct Shows {
     broken: bool,
 }
 
-/// All depots look the same.
+/// All depots look the same, but for the land they are on.
 #[derive(Resource)]
 struct DepotLook {
-    ground: Mesh3d,
+    shape: Arc<[DepotFace]>,
     /// What always stands, with whether it casts a shadow.
     always: Vec<(Detail, bool)>,
+    /// The same for what grows there, by biome.
+    plants: [Vec<(Detail, bool)>; BIOMES.len()],
     parts: Vec<(Shows, Detail)>,
 }
+
+type Pieces = BTreeMap<(i32, i32), [Part; 2]>;
 
 /// The depot is drawn in pieces this big, so that only the close ones are fine.
 const PIECE: f32 = 24.0;
 
-/// What always stands, by piece: with a shadow, and without.
-fn standing(fine: bool) -> BTreeMap<(i32, i32), [Part; 2]> {
+/// What always stands, or what grows there in a biome, by piece: with a shadow,
+/// and without.
+fn standing(plants: Option<Biome>, fine: bool) -> Pieces {
     let mut pieces = BTreeMap::new();
     let mut piece = |at: Vec3, shadow: bool, make: &dyn Fn(&mut Part)| {
         let [x, z] = (at.xz() / PIECE).floor().as_ivec2().to_array();
@@ -62,21 +79,19 @@ fn standing(fine: bool) -> BTreeMap<(i32, i32), [Part; 2]> {
             .or_insert_with(|| [Part::new(fine), Part::new(fine)]);
         make(&mut both[usize::from(!shadow)]);
     };
+    if let Some(biome) = plants {
+        let models = Plant::ALL.map(|plant| scenery::plant(plant, fine));
+        for (plant, at) in depot::plants(biome) {
+            piece(at.translation, plant != Plant::Bush, &|p| {
+                p.add(&models[plant as usize], at);
+            });
+        }
+        return pieces;
+    }
     let bank = depot::bank();
     piece(bank.at.translation, true, &|p| {
         p.add(&model::dirt_bank(&bank), bank.at);
     });
-    let [pine, rock, bush] = [model::pine(fine), model::rock(fine), model::bush(fine)];
-    for (plant, at) in depot::plants() {
-        let model = match plant {
-            Plant::Pine => &pine,
-            Plant::Rock => &rock,
-            _ => &bush,
-        };
-        piece(at.translation, plant != Plant::Bush, &|p| {
-            p.add(model, at);
-        });
-    }
     for solid in depot::solids().iter().filter(|s| !breaks(s.kind)) {
         piece(solid.at, true, &|p| {
             build(p, solid.kind, solid.at, solid.size);
@@ -92,20 +107,23 @@ fn breaks(kind: Kind) -> bool {
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    let mut land = ground();
-    road_lines(&mut land);
+    let mut always = |plants: Option<Biome>| {
+        let (plain, fine) = (standing(plants, false), standing(plants, true));
+        let mut out = Vec::new();
+        for (place, both) in &plain {
+            for (i, part) in both.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+                let pick = |f: bool| if f { &fine[place][i] } else { part }.clone();
+                out.push((Detail::new(&mut meshes, pick), i == 0));
+            }
+        }
+        out
+    };
     let mut look = DepotLook {
-        ground: Mesh3d(meshes.add(land.build())),
-        always: Vec::new(),
+        shape: shape().into(),
+        always: always(None),
+        plants: BIOMES.map(|biome| always(Some(biome))),
         parts: Vec::new(),
     };
-    let (plain, fine) = (standing(false), standing(true));
-    for (place, both) in &plain {
-        for (i, part) in both.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
-            let pick = |f: bool| if f { &fine[place][i] } else { part }.clone();
-            look.always.push((Detail::new(&mut meshes, pick), i == 0));
-        }
-    }
     let mut show = |kind, broken, make: &dyn Fn(&mut Part)| {
         let detail = Detail::new(&mut meshes, |fine| {
             let mut part = Part::new(fine);
@@ -226,11 +244,18 @@ fn draw_depots(
             continue;
         };
         let paint = MeshMaterial3d(paint.0.clone());
+        let (land, shape) = (land.0.clone(), look.shape.clone());
+        let ground = AsyncComputeTaskPool::get().spawn(async move {
+            let mut ground = depot_ground(&land, k, &shape);
+            road_lines(&mut ground);
+            ground.build()
+        });
         commands
             .spawn((Drawn, Of(k), site.transform(), Visibility::default()))
+            .insert(Ground(ground))
             .with_children(|c| {
-                c.spawn((look.ground.clone(), paint.clone(), NotShadowCaster));
-                for (detail, shadow) in &look.always {
+                for (detail, shadow) in look.always.iter().chain(&look.plants[site.biome as usize])
+                {
                     let mut part = c.spawn((detail.mesh(), paint.clone()));
                     if !shadow {
                         part.insert(NotShadowCaster);
@@ -240,6 +265,27 @@ fn draw_depots(
                     c.spawn((*shows, Of(k), detail.mesh(), paint.clone()));
                 }
             });
+    }
+}
+
+/// On a depot whose ground is still being made.
+#[derive(Component)]
+struct Ground(Task<Mesh>);
+
+/// So far away that it can take a few frames, unless somebody was put there.
+fn lay_ground(
+    mut commands: Commands,
+    paint: Res<Paint>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut depots: Query<(Entity, &mut Ground)>,
+) {
+    for (depot, mut ground) in &mut depots {
+        if let Some(mesh) = block_on(future::poll_once(&mut ground.0)) {
+            let mesh = Mesh3d(meshes.add(mesh));
+            let paint = MeshMaterial3d(paint.0.clone());
+            commands.spawn((mesh, paint, NotShadowCaster, ChildOf(depot)));
+            commands.entity(depot).remove::<Ground>();
+        }
     }
 }
 
@@ -567,42 +613,47 @@ fn sign(p: &mut Part) {
     p.block(WHITE, Vec3::new(2.9, 0.25, 0.16), board);
 }
 
-fn ground() -> Part {
-    let mut p = Part::new(false);
-    let three = |c: [&str; 3]| c.map(model::paint);
-    let road = three(["55565a", "525357", "58595d"]);
-    let gully = three(["9c7c52", "94754d", "a48458"]);
-    let yard = three(["cbbd9c", "c6b796", "d0c2a2"]);
-    let drive = three(["bfa474", "b99e6e", "c4a97a"]);
-    let slope = three(["a78a5c", "9f8356", "ae9163"]);
-    let sand = three(["d6bf8f", "d0b988", "dbc596"]);
-    for corners in depot::triangles() {
-        let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
-        let at = Vec2::new(middle.x, -middle.z);
-        let normals =
-            corners.map(|c| model::slope(c.xz(), |at| depot::height(Vec2::new(at.x, -at.y))));
-        // Roads and yards end where a face does. The rest blends.
-        let whole = match () {
+/// Where people and cars keep the ground bare, with a clear edge around it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Bare {
+    Road,
+    Gully,
+    Yard,
+    Drive,
+    /// Whatever the land around it looks like.
+    No,
+}
+
+/// A triangle of the depot's ground, for the site's transform.
+pub struct DepotFace {
+    pub corners: [Vec3; 3],
+    pub normals: [Vec3; 3],
+    pub trampled: [f32; 3],
+    pub kind: Bare,
+}
+
+fn shape() -> Vec<DepotFace> {
+    let on_plan = |c: Vec3| Vec2::new(c.x, -c.z);
+    let face = |corners: [Vec3; 3]| {
+        let at = on_plan((corners[0] + corners[1] + corners[2]) / 3.0);
+        let height = |at: Vec2| depot::height(Vec2::new(at.x, -at.y));
+        let kind = match () {
             _ if (depot::ROAD.0..depot::ROAD.1).contains(&at.y) && depot::in_gully(at) < 0.05 => {
-                Some(&road)
+                Bare::Road
             }
-            _ if depot::in_gully(at) > 0.1 => Some(&gully),
-            _ if depot::YARD.contains(at) => Some(&yard),
-            _ if (71.0..79.0).contains(&at.x) && (80.0..98.0).contains(&at.y) => Some(&drive),
-            _ => None,
+            _ if depot::in_gully(at) > 0.1 => Bare::Gully,
+            _ if depot::YARD.contains(at) => Bare::Yard,
+            _ if (71.0..79.0).contains(&at.x) && (80.0..98.0).contains(&at.y) => Bare::Drive,
+            _ => Bare::No,
         };
-        let colours = std::array::from_fn(|i| {
-            let steep = if normals[i].y < 0.8 { &slope } else { &sand };
-            model::shade(corners[i].xz(), whole.unwrap_or(steep))
-        });
-        let stuff = if whole.is_some_and(|w| std::ptr::eq(w, &road)) {
-            Stuff::Road
-        } else {
-            Stuff::Ground
-        };
-        p.land(stuff, colours, corners, normals);
-    }
-    p
+        DepotFace {
+            corners,
+            normals: corners.map(|c| model::slope(c.xz(), height)),
+            trampled: corners.map(|c| depot::trampled(on_plan(c))),
+            kind,
+        }
+    };
+    depot::triangles().into_iter().map(face).collect()
 }
 
 fn show_what_stands(depots: Query<&Depot>, mut parts: Query<(&Shows, &Of, &mut Visibility)>) {

@@ -1,6 +1,7 @@
 //! The endless land as seen. It is made in tiles, ahead of the player and in
 //! the background, coarser far away, and taken away behind.
 
+use crate::depot::{Bare, DepotFace};
 use crate::detail::{Detail, Eye};
 use crate::model::{self, Part, Stuff};
 use crate::scenery;
@@ -339,6 +340,8 @@ struct Stock {
     fields: [[Color; 3]; 5],
     beach: [Color; 3],
     snow: [Color; 3],
+    /// On the depot's yard, by biome.
+    gravel: [[Color; 3]; BIOMES.len()],
     highway: [Color; 3],
     frontage: [Color; 3],
     white: Color,
@@ -399,6 +402,12 @@ static STOCK: LazyLock<Stock> = LazyLock::new(|| {
         ],
         beach: three(["e2cf9f", "dbc796", "e8d6a8"]),
         snow: three(["e8edec", "e0e6e6", "eff3f2"]),
+        gravel: [
+            three(["cbbd9c", "c6b796", "d0c2a2"]),
+            three(["b8ad92", "b2a78c", "beb398"]),
+            three(["a09a8a", "9a9484", "a6a090"]),
+            three(["d6caa9", "d1c4a3", "dbcfaf"]),
+        ],
         highway: three(["55565a", "525357", "58595d"]),
         frontage: three(["6b6a68", "676664", "706f6c"]),
         white: model::paint("e6e2d6"),
@@ -439,21 +448,59 @@ fn ground_colour(at: Vec3, up: f32, look: &Look) -> Color {
     };
     if let Some(field) = look.field {
         let there = ease(4.0, 8.0, look.off_road) * ease(0.8, 0.9, up);
+        // None on the depot's own land.
+        let there = there * ease(2.0, 18.0, look.depot);
         colour = colour.mix(&of(&stock.fields[field as usize]), there);
     }
-    if look.depot < 18.0 {
-        // The guards have trampled everything down.
-        let bare = of(&stock.tones[Biome::Desert as usize].flat);
-        colour = bare.mix(&colour, ease(2.0, 18.0, look.depot));
-    }
     colour
+}
+
+/// The ground of the depot in section `k`: its own shape, in the colours of
+/// the land around it. For the site's transform.
+pub fn depot_ground(land: &World, k: i32, shape: &[DepotFace]) -> Part {
+    let stock = &*STOCK;
+    let mut p = Part::new(false);
+    for face in shape {
+        let corners = face.corners;
+        let looks = corners.map(|c| land.look_at_depot(k, Vec2::new(c.x, -c.z)));
+        let colour = |i: usize| {
+            let (on_map, look) = &looks[i];
+            // Of the place on the map, like the land around it.
+            let place = Vec3::new(on_map.x, 0.0, on_map.y);
+            let of = |three: &[Color; 3]| model::shade(*on_map, three);
+            let by_biome = |of: &dyn Fn(Biome) -> Color| {
+                let mix = &look.mix;
+                of(mix.from).mix(&of(mix.to), mix.t)
+            };
+            let dirt = || by_biome(&|b| of(&stock.tones[b as usize].dirt));
+            let gravel = || by_biome(&|b| of(&stock.gravel[b as usize]));
+            match face.kind {
+                Bare::Road => of(&stock.highway),
+                Bare::Gully => dirt().darker(0.03),
+                Bare::Yard => gravel(),
+                Bare::Drive => dirt().mix(&gravel(), 0.4),
+                Bare::No => {
+                    let wild = ground_colour(place, face.normals[i].y, look);
+                    wild.mix(&dirt().mix(&gravel(), 0.3), 0.8 * face.trampled[i])
+                }
+            }
+        };
+        let colours = std::array::from_fn(colour);
+        let stuff = match face.kind {
+            Bare::Road => Stuff::Road,
+            Bare::No if face.trampled[0] < 0.5 => ground_stuff(face.normals[0].y, &looks[0].1),
+            _ => Stuff::Ground,
+        };
+        p.land(stuff, colours, corners, face.normals);
+    }
+    p
 }
 
 /// What the ground is made of there.
 fn ground_stuff(up: f32, look: &Look) -> Stuff {
     let ploughed = look.field == Some(Field::Ploughed);
     let beach = look.mix.most() == Biome::Coast && look.height < land::WATER + 3.0;
-    let green = look.mix.most() != Biome::Desert && look.off_road > 4.0 && look.depot > 10.0;
+    let green = look.mix.most() != Biome::Desert && look.off_road > 4.0;
     if green && up > 0.66 && !ploughed && !beach {
         Stuff::Turf
     } else {
