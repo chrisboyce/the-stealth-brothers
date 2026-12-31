@@ -42,7 +42,8 @@ fi
 remote=".local/share/tsb"
 for host in "${hosts[@]}"; do
   ssh "${ssh_opts[@]}" "$host" "rm -rf $remote/versions/$TSB_BUILD.part && mkdir -p $remote/versions/$TSB_BUILD.part"
-  scp "${ssh_opts[@]}" -q -r "$src/." "$host:$remote/versions/$TSB_BUILD.part/"
+  # Compressed: the Decks' Wi-Fi can be slow, and this is a quarter of the size.
+  scp "${ssh_opts[@]}" -C -q -r "$src/." "$host:$remote/versions/$TSB_BUILD.part/"
   # tsb.desktop is only for adding the game to Steam the first time; an
   # existing one is left alone.
   ssh "${ssh_opts[@]}" "$host" "set -e; cd $remote
