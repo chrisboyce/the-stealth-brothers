@@ -341,7 +341,7 @@ Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's c
 The fuel depot, built from plain blocks. The order of M4, M5 and M6 was agreed by Chris on 2026-12-30.
 
 - [x] The depot is fun alone (Chris, on the Deck, 2026-12-30: "pretty fun so far"; went in through the hole in the fence and cut the alarm in time. Both Decks were connected, same Wi-Fi, 4 minutes at 5 to 7 ms with no drops)
-- [ ] **[2 Decks]** The depot is fun together: one on the ridge with the rifle, one sneaking in, and also when it goes wrong
+- [ ] **[2 Decks]** The depot is fun together: one on the ridge with the rifle, one sneaking in, and also when it goes wrong. (Chris, 2026-12-30, with both Decks on the same Wi-Fi and the second one in the gun seat: "a lot of ways to approach sneakily", guards "pretty good without being omniscient or overly dumb", "everything is pretty satisfying". Not yet played as two on foot)
 - [ ] Holds 60 fps during a fight, on both Decks (Chris, 2026-12-30: "definitely smooth"; not yet said of both Decks in a fight)
 
 How it works:
@@ -349,6 +349,7 @@ How it works:
 - The depot had its own land beside the driving course at first. Since M5 it stands along the highway.
 - Its shape is in `crates/sim/src/depot.rs`, in plan coordinates (metres along the road and away from the ridge), and only its `Site` turns those into the world. Keep it so: a depot can stand anywhere along the highway, on either side of it.
 - The plan guarantees a sneaky way in (the gully, then the hole in the fence), a way through the gate, a ridge to watch and shoot from, and a bank to jump the fence. `depot_tests.rs` checks each of these in the game's own physics.
+- Crates, barrels, sandbags, a lorry and more give cover (Chris found the first version sparse). `nav.rs` and `depot_tests.rs` check that they stay off the guards' rounds and out of the way of a car through the gate, over the bank or round the tanks.
 - Six guards. A guard who sees somebody shouts after a moment, and then the others know. One runs for the alarm box; stopping that one wins time until the next tries. The alarm brings one truck with three more guards, once ("a single truck is fine for now", Chris, 2026-12-30; more if it is too easy).
 - The rifle is quiet, the automatic is not. The knife kills from behind. Aim slows down a little on guards.
 - Down means 30 seconds in which the other player can help, still able to fire a pistol, and after that back at the ridge. If everybody is down, the base starts again.
