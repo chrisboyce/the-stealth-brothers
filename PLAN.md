@@ -2,7 +2,7 @@
 
 A co-op vehicle FPS for Steam Deck.
 
-Handoff for the Claude Code session. Work through the milestones in order. Do not start gameplay until M1, M2 and M3 pass on real hardware. One exception (Chris, 2026-12-30): the M2 game between the two real homes may come later. The hotspot and relay checks still come first.
+Handoff for the Claude Code session. Work through the milestones in order. M1 and M3 have passed on real hardware. Chris cleared gameplay to start on 2026-12-30, before the last M2 checks: the game between the two real homes may be a month or more off, and a phone hotspot stands in for it.
 
 **Names:** show "The Stealth Brothers" to players (window title, menus, Steam shortcut). Use `tsb` for paths, crates, binaries and the network protocol. The repo is `the-stealth-brothers`.
 
@@ -11,6 +11,7 @@ Handoff for the Claude Code session. Work through the milestones in order. Do no
 - First-person, fast-paced combat with vehicles.
 - One person can play alone. The other can join a game already in progress.
 - Built for two friends on Steam Decks. No matchmaking and no public lobbies.
+- The whole game is an endless, generated highway that you drive along, with bases, checkpoints and patrols on the way (Chris, 2026-12-30; see M5).
 - Two players is an expectation, not a rule. Store players in a list, identify them by ID, and never assume "the other player". Test and tune with two only; do not build UI or features for more.
 - The Steam Deck is the only target.
 - Added to Steam as a non-Steam game and launched from Gaming Mode.
@@ -100,7 +101,7 @@ This keeps controls instant without prediction and rollback. It works because th
 
 - Unreliable: player and vehicle state, 30 times a second, latest wins.
 - Reliable: shots that hit, damage, enter/exit vehicle, spawns, joins.
-- Put the protocol version in the ALPN, such as `tsb/3`. On mismatch, show "Update needed".
+- Put the protocol version in the ALPN, such as `tsb/4`. On mismatch, show "Update needed".
 
 ### Seeing who is playing
 
@@ -336,12 +337,62 @@ Measured on 2026-12-30:
 
 Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's car jittered, made crash sounds when nothing was hit, and sometimes settled after a crash. Cause: updates came 200 to 400 ms unevenly, and playback only allowed for 100. In a test that imitates that connection, 99% of frames now change the drawn speed by less than about 25 mm a frame (it was 740; the driver's own is 16), and both players hear the same crashes. Confirmed by Chris on both Decks, 2026-12-30: the gunner's view is perfectly smooth, no false crash sounds, and crashes settle naturally. Turns can show up to about a second late when packets are lost, but it never feels jittery.
 
-### M4: First real game loop
-One arena, one weapon, one vehicle and one enemy type, playable solo with drop-in join. Include the friendly-fire toggle. Ship it to the friend through the updater, then decide what the game becomes.
+### M4: The first base is fun
+The fuel depot, built from plain blocks. The order of M4, M5 and M6 was agreed by Chris on 2026-12-30.
+
+- [ ] The depot is fun alone (Chris, on the Deck)
+- [ ] **[2 Decks]** The depot is fun together: one on the ridge with the rifle, one sneaking in, and also when it goes wrong
+- [ ] Holds 60 fps during a fight, on both Decks
+
+How it works:
+
+- The depot has its own land beside the driving course, in the same world. The game starts there; the menu goes to the course and back.
+- Its shape is in `crates/sim/src/depot.rs`, in plan coordinates (metres along the road and away from the ridge), and only `depot::place` turns those into the world. Keep it so: M5 has to put the depot anywhere along a generated road.
+- The plan guarantees a sneaky way in (the gully, then the hole in the fence), a way through the gate, a ridge to watch and shoot from, and a bank to jump the fence. `depot_tests.rs` checks each of these in the game's own physics.
+- Six guards. A guard who sees somebody shouts after a moment, and then the others know. One runs for the alarm box; stopping that one wins time until the next tries. The alarm brings one truck with three more guards, once ("a single truck is fine for now", Chris, 2026-12-30; more if it is too easy).
+- The rifle is quiet, the automatic is not. The knife kills from behind. Aim slows down a little on guards.
+- Down means 30 seconds in which the other player can help, still able to fire a pistol, and after that back at the ridge. If everybody is down, the base starts again.
+- Loot counts for both players. For now the two stashes are only counted.
+- As in section 5: the host runs the guards and all health; each player decides what their own shots hit. This is protocol 4, so both Decks must be updated together.
+
+Not in it yet: friendly fire and its setting, anything inside the stashes, a sky drop instead of coming back at the ridge, shuffled guards and loot.
+
+### M5: The endless highway
+The shape of the whole game (Chris, 2026-12-30). A browser demo of it exists ("Endless highway" in Chris's Claude project); it is an experiment to learn from, not code to copy.
+
+What Chris asked for:
+
+- A window into a generated world that we drive through. No need for it to persist, or to go back except in a chase.
+- A highway with frontage roads that twist off and rejoin, not just two lanes.
+- Patrols, checkpoints and bases along the way, some on the highway and some on side roads.
+- Drive until the car crashes or blows up, then find more trouble and hopefully another car.
+- It goes on forever, instead of replaying the same places. Bases keep the ideas of the first one: a sneaky path, driving through the gate, an overwatch spot.
+- Later, driving off into the desert to explore.
+
+Our own ideas for building it, to change freely:
+
+- Each stretch depends only on the map number and its place in the road network, so both Decks build the same land and only the map number is sent. What is wrecked far behind is forgotten.
+- The window must cover both players when they are apart.
+- Move the world's origin along with the players, because positions lose precision far from it.
+
+Checks:
+
+- [ ] Roads that split and rejoin are generated ahead and removed behind, the same on both Decks
+- [ ] The depot stands along such a road, on its own land, with all its ways in
+- [ ] It runs smoothly at top speed on both Decks (Chris). Try this early, with plain ground: it is the biggest risk
+- [ ] **[2 Decks]** Driving far apart, and turning back, both work
+
+### M6: Variety
+Variety matters most to Chris: different layouts and contents, not the same things shuffled.
+
+- More kinds of base, checkpoints, patrols and convoys.
+- Hideouts: buildings or lots we come across now and then, to repair, buy, sell and store (Chris). Our idea: what you store turns up at the next one.
+- Then mountains, forests and weather, with terrain that gives different cover from area to area.
+- A second seat that is more than a gun, jumping onto trucks, hacking, a train: see the design summary in Chris's Claude project.
 
 ## 10. Testing
 
-- The game has a `--bot` mode with no graphics that can host or join, walk about, drive, shoot and ram. It runs on `fun-time`.
+- The game has a `--bot` mode with no graphics that can host or join, walk about, drive, shoot, ram, and cover a friend at the depot. It runs on `fun-time`.
 - `sim` runs headless with a fixed timestep and seeded randomness.
 - Network tests use an in-process transport and must not contact public relays.
 - Run regular tests with 100 ms latency, 20 ms jitter and 2% loss.

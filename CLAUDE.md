@@ -36,9 +36,9 @@ binaries and the protocol use `tsb`. The repo is `the-stealth-brothers`.
 - `nix run .#provision`: identity keys, in `~/.config/tsb/provision/`. `-- add FOLDER --name NAME [--ssh NAME]` makes a device, `-- install [FOLDER]` copies its files over SSH. Never replaces a key.
 - Bot, as a second player: `TSB_HOME=~/.config/tsb/provision/bot cargo run --bin tsb -- --bot host|join [--relay-only|--same-network] [--protocol N]`. Do not leave it running: it takes the free place in Chris's game. Wrap it in `timeout`.
   Always build it first, from the change the Decks run: an old build has an old course, and its car drives through ramps.
-  Add `--drive` (waits at the green car's wheel until someone takes its gun, then laps the track), `--race` (the same, flat out), `--gun` (gunner in a driven car) or `--ram` (runs a free car into the driven one).
+  Add `--drive` (waits at the green car's wheel until someone takes its gun, then laps the track), `--race` (the same, flat out), `--gun` (gunner in a driven car), `--ram` (runs a free car into the driven one) or `--cover` (lies on the depot's ridge and shoots guards who know somebody is there, and those near its friend).
   `--delay MS` holds back what it sends, with jitter.
-- Pictures and frame times without a window: `VK_ICD_FILENAMES=$TSB_SOFTWARE_VULKAN target/debug/tsb --pictures DIR` in `nix develop`. On a Deck, leave out the variable.
+- Pictures and frame times without a window: `VK_ICD_FILENAMES=$TSB_SOFTWARE_VULKAN target/debug/tsb --pictures DIR [depot]` in `nix develop`; `depot` leaves out the course. On a Deck, leave out the variable.
 - `nix run .#release`: test, build, package and sign into `dist/release/N`. Publishes only with `--publish`, which needs Chris's OK each time.
 - `nix run .#secret-scan`: check tracked files and commit messages. Private words are listed in `~/.config/tsb/private-words`.
 - `nix run .#xtask -- serve DIR [--kbps N] [--lan]`: serve a packaged release for trials; put its address in `~/.local/share/tsb/update-url` on the test install, and remove it afterwards.
