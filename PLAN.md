@@ -455,7 +455,8 @@ How it works:
 - Not in yet: traffic on side roads, loads that spill, tankers that explode, patrols and checkpoints, and whatever the demo's traffic does around those.
 
 - [x] Every vehicle drives the highway, traffic keeps flowing, and both players see the same cars move smoothly over a bad link (tests)
-- [ ] Frame times measured on both Decks
+- [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures highway` at top speed in traffic, CDeck and ODeck: middle frame 5.7 and 5.8 ms, 99% under 7.7; about 0.8 ms more than without traffic. The few single frames of 20 to 80 ms are mostly the pictures being saved; one of about 57 ms, a few seconds in, comes without traffic too
+- [x] Bots, one on CDeck and one on `fun-time`, down the highway together for a minute: the host sent about 6 kB/s, 0% loss, no errors
 - [ ] Holds 60 fps on both Decks in traffic (Chris)
 - [ ] Chris likes how strangers drive and react, and the vehicles to borrow
 - [ ] **[2 Decks]** Both see the same traffic, one rides along while the other drives, and M5c's check of the land and the things knocked over

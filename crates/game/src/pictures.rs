@@ -465,6 +465,12 @@ fn act(
         if frame > last + 60 {
             // Without the start, when everything is still being loaded.
             let mut took = studio.took.split_off(120);
+            let start = frame as usize - took.len();
+            let mut slow: Vec<_> = took.iter().enumerate().filter(|t| *t.1 > 16.0).collect();
+            slow.sort_by(|a, b| b.1.total_cmp(a.1));
+            let slow = slow.iter().take(12);
+            let slow: Vec<_> = slow.map(|(i, ms)| (start + i, ms.round())).collect();
+            info!("slow frames, by number: {slow:?}");
             took.sort_by(f32::total_cmp);
             let at = |q: f32| took[((took.len() - 1) as f32 * q) as usize];
             info!(
