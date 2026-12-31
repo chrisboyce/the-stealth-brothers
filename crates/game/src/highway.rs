@@ -3,6 +3,8 @@
 
 use crate::detail::{Detail, Eye};
 use crate::model::{self, Part, Stuff};
+use crate::scenery;
+use crate::smash::Smashed;
 use crate::surface::Paint;
 use bevy::light::NotShadowCaster;
 use bevy::platform::collections::HashMap;
@@ -10,8 +12,9 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use std::sync::{Arc, LazyLock};
 use tsb_net::Origin;
+use tsb_sim::biome::{BIOMES, Biome, Blend};
 use tsb_sim::course::{self, Plant, random};
-use tsb_sim::land::{self, CELL, PropKind, RoadKind, Strip, TILE, World};
+use tsb_sim::land::{self, CELL, Field, Look, LooseKind, PropKind, RoadKind, Strip, TILE, World};
 use tsb_sim::{Land, fleet::CarSystems};
 
 /// How far the pieces of 4, 8 and 16 metres reach. The fog hides the rest.
@@ -26,7 +29,10 @@ const AT_ONCE: usize = 200;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Drawn>()
         .add_systems(Startup, load)
-        .add_systems(Update, (draw_land.after(CarSystems), tend_gardens).chain());
+        .add_systems(
+            Update,
+            (draw_land.after(CarSystems), tend_gardens, turn).chain(),
+        );
 }
 
 /// What a tile is made of.
@@ -38,6 +44,13 @@ struct Pieces {
     plants: Option<Mesh>,
     /// The same one by one.
     each: Vec<(Plant, Transform)>,
+    /// Too small to throw shadows, and only close by.
+    grass: Option<Mesh>,
+    /// Fields: as one mesh further off, and by squares close by.
+    field: Option<Mesh>,
+    crops: Vec<(Field, Transform)>,
+    moving: Vec<(Moving, Transform)>,
+    loose: Vec<(LooseKind, Transform)>,
 }
 
 #[derive(Default)]
@@ -57,13 +70,49 @@ struct Garden {
     shadows: bool,
 }
 
-/// Plants one by one, to have the close ones fine.
+/// Something beside the road that never stands still.
+#[derive(Component, Clone, Copy, Debug)]
+enum Moving {
+    /// The sails of a turbine.
+    Rotor,
+    /// A boat, with what its place on the waves starts from.
+    Boat(f32),
+}
+
+/// Models that are drawn one by one.
 #[derive(Resource)]
-struct Plants([Detail; 3]);
+struct Models {
+    /// To have the close ones fine.
+    plants: [Detail; Plant::ALL.len()],
+    rotor: Detail,
+    boat: Detail,
+}
+
+pub const CROPS: [Field; 3] = [Field::Wheat, Field::Corn, Field::Sunflowers];
 
 fn load(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    let both = [model::pine, model::rock, model::bush].map(|build| Detail::new(&mut meshes, build));
-    commands.insert_resource(Plants(both));
+    let mut detail = |build: &dyn Fn(bool) -> Part| Detail::new(&mut meshes, build);
+    commands.insert_resource(Models {
+        plants: Plant::ALL.map(|kind| detail(&|fine| scenery::plant(kind, fine))),
+        rotor: detail(&scenery::rotor),
+        boat: detail(&scenery::boat),
+    });
+}
+
+fn turn(time: Res<Time>, mut things: Query<(&Moving, &mut Transform)>) {
+    let now = time.elapsed_secs_wrapped();
+    for (thing, mut at) in &mut things {
+        match thing {
+            Moving::Rotor => at.rotate_local_z(0.9 * time.delta_secs()),
+            Moving::Boat(start) => {
+                let (yaw, ..) = at.rotation.to_euler(EulerRot::YXZ);
+                let wave = |speed: f32, by: f32| (now * speed + start).sin() * by;
+                at.translation.y = land::WATER + wave(0.9, 0.18);
+                at.rotation =
+                    Quat::from_euler(EulerRot::YXZ, yaw, wave(0.6, 0.035), wave(0.8, 0.05));
+            }
+        }
+    }
 }
 
 /// Takes a tile's plants apart when somebody is close or looks at it through a
@@ -71,7 +120,7 @@ fn load(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
 /// happen at full speed.
 fn tend_gardens(
     mut commands: Commands,
-    plants: Res<Plants>,
+    models: Res<Models>,
     paint: Res<Paint>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut gardens: Query<(Entity, &GlobalTransform, &mut Garden)>,
@@ -105,7 +154,7 @@ fn tend_gardens(
         if is {
             let paint = MeshMaterial3d(paint.0.clone());
             for (plant, at) in &garden.each {
-                let look = &plants.0[*plant as usize];
+                let look = &models.plants[*plant as usize];
                 let mut entity = commands.spawn((look.mesh(), paint.clone(), *at, ChildOf(tile)));
                 if !garden.shadows || *plant == Plant::Bush {
                     entity.insert(NotShadowCaster);
@@ -135,12 +184,15 @@ fn draw_land(
     land: Res<Land>,
     origin: Res<Origin>,
     paint: Res<Paint>,
+    models: Res<Models>,
+    mut smashed: ResMut<Smashed>,
     camera: Query<&Transform, With<Camera3d>>,
     mut drawn: ResMut<Drawn>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Ok(camera) = camera.single() else { return };
     if drawn.seed.replace(land.seed) != Some(land.seed) {
+        smashed.forget();
         for (_, tile) in drawn.tiles.drain() {
             if let Some((_, entity)) = tile.shown {
                 commands.entity(entity).despawn();
@@ -237,7 +289,22 @@ fn draw_land(
         };
         part(pieces.ground, false);
         part(pieces.things, level == 0);
+        part(pieces.grass, false);
+        part(pieces.field, false);
         let all = part(pieces.plants, level == 0);
+        for (field, at) in pieces.crops {
+            smashed.plant(&mut commands, &paint, entity, tile, field, at);
+        }
+        for (i, (kind, at)) in pieces.loose.into_iter().enumerate() {
+            smashed.stand(&mut commands, &paint, entity, (tile, i), kind, at);
+        }
+        for (thing, at) in pieces.moving {
+            let look = match thing {
+                Moving::Rotor => &models.rotor,
+                Moving::Boat(_) => &models.boat,
+            };
+            commands.spawn((look.mesh(), paint.clone(), at, thing, ChildOf(entity)));
+        }
         commands.entity(entity).insert(Garden {
             all,
             each: pieces.each,
@@ -248,44 +315,150 @@ fn draw_land(
     }
 }
 
-/// Models and colours that are used many times.
-struct Stock {
-    plants: [Part; 3],
-    sand: [Color; 3],
+/// The colours of a biome's ground, each in three shades.
+struct Tone {
+    flat: [Color; 3],
     slope: [Color; 3],
     cliff: [Color; 3],
+    /// Beside a road.
     verge: [Color; 3],
+    dirt: [Color; 3],
+    /// The ground is steep below this, and rock below that.
+    steep: (f32, f32),
+    grass: Color,
+}
+
+/// Models and colours that are used many times.
+struct Stock {
+    plants: [Part; Plant::ALL.len()],
+    far_plants: [Part; Plant::ALL.len()],
+    /// In the order of [`CROPS`].
+    rows: [Part; 3],
+    tones: [Tone; BIOMES.len()],
+    /// In the order of the kinds.
+    fields: [[Color; 3]; 5],
+    beach: [Color; 3],
+    snow: [Color; 3],
     highway: [Color; 3],
     frontage: [Color; 3],
-    dirt: [Color; 3],
     white: Color,
     yellow: Color,
 }
 
 static STOCK: LazyLock<Stock> = LazyLock::new(|| {
     let three = |c: [&str; 3]| c.map(model::paint);
+    let tone = |biome: Biome| match biome {
+        Biome::Desert => Tone {
+            flat: three(["d6bf8f", "d0b988", "dbc596"]),
+            slope: three(["b99a68", "b19262", "bfa170"]),
+            cliff: three(["a9744f", "a06c49", "b17c56"]),
+            verge: three(["c9b183", "c3ab7d", "ceb689"]),
+            dirt: three(["a98a5c", "a28356", "b09163"]),
+            steep: (0.91, 0.68),
+            grass: model::paint("b0a05c"),
+        },
+        Biome::Farm => Tone {
+            flat: three(["7f9a48", "76913f", "8aa350"]),
+            slope: three(["7d9148", "748740", "87994f"]),
+            cliff: three(["93845c", "84764f", "9c8d65"]),
+            verge: three(["9c9a5a", "949253", "a5a262"]),
+            dirt: three(["a98d5c", "a18555", "b19564"]),
+            steep: (0.86, 0.62),
+            grass: model::paint("8ea851"),
+        },
+        Biome::Mountain => Tone {
+            flat: three(["66783f", "5d6f3a", "728247"]),
+            slope: three(["6a7044", "62683e", "74794c"]),
+            cliff: three(["8a8474", "797365", "938d7d"]),
+            verge: three(["7f7d4c", "777546", "888654"]),
+            dirt: three(["8d7750", "856f49", "967f58"]),
+            steep: (0.82, 0.66),
+            grass: model::paint("6f8544"),
+        },
+        Biome::Coast => Tone {
+            flat: three(["8a9a52", "7e8f4b", "96a45b"]),
+            slope: three(["9c9c62", "93935a", "a6a56b"]),
+            cliff: three(["cfc3a4", "beb08f", "d6cbad"]),
+            verge: three(["bfb581", "b8ad79", "c7bd8a"]),
+            dirt: three(["cdb98a", "c5b182", "d4c193"]),
+            steep: (0.86, 0.66),
+            grass: model::paint("a3a95c"),
+        },
+    };
     Stock {
-        plants: [model::pine(false), model::rock(false), model::bush(false)],
-        sand: three(["d6bf8f", "d0b988", "dbc596"]),
-        slope: three(["b99a68", "b19262", "bfa170"]),
-        cliff: three(["a9744f", "a06c49", "b17c56"]),
-        verge: three(["c9b183", "c3ab7d", "ceb689"]),
+        plants: Plant::ALL.map(|kind| scenery::plant(kind, false)),
+        far_plants: Plant::ALL.map(scenery::far_plant),
+        rows: CROPS.map(|field| scenery::rows(field, land::PATCH, 3, land::PATCH / 2.0)),
+        tones: BIOMES.map(tone),
+        fields: [
+            three(["bd9a40", "b5923a", "c5a248"]),
+            three(["547533", "4d6e2e", "5c7d3a"]),
+            three(["738535", "6b7d30", "7b8d3c"]),
+            three(["75563a", "6a4d33", "7d5e41"]),
+            three(["86a650", "7f9e4a", "8fae58"]),
+        ],
+        beach: three(["e2cf9f", "dbc796", "e8d6a8"]),
+        snow: three(["e8edec", "e0e6e6", "eff3f2"]),
         highway: three(["55565a", "525357", "58595d"]),
         frontage: three(["6b6a68", "676664", "706f6c"]),
-        dirt: three(["a98a5c", "a28356", "b09163"]),
         white: model::paint("e6e2d6"),
         yellow: model::paint("e0b64a"),
     }
 });
 
-/// The colour of the ground at a corner.
-fn sand(at: Vec3, up: f32, off_road: f32) -> Color {
+fn ease(from: f32, to: f32, x: f32) -> f32 {
+    ((x - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// The colour of the ground at a corner. `up` is 1 where it is level.
+fn ground_colour(at: Vec3, up: f32, look: &Look) -> Color {
     let stock = &*STOCK;
     let of = |colours| model::shade(at.xz(), colours);
-    let ease = |from: f32, to: f32, x: f32| ((x - from) / (to - from)).clamp(0.0, 1.0);
-    let flat = of(&stock.verge).mix(&of(&stock.sand), ease(3.0, 7.0, off_road));
-    let slope = of(&stock.slope).mix(&flat, ease(0.84, 0.91, up));
-    of(&stock.cliff).mix(&slope, ease(0.56, 0.68, up))
+    let tone = |biome: Biome| {
+        let tone = &stock.tones[biome as usize];
+        let mut flat = of(&tone.flat);
+        if biome == Biome::Coast {
+            flat = of(&stock.beach).mix(&flat, ease(1.5, 4.5, look.height - land::WATER));
+        }
+        let flat = of(&tone.verge).mix(&flat, ease(3.0, 7.0, look.off_road));
+        let (steep, rock) = tone.steep;
+        let slope = of(&tone.slope).mix(&flat, ease(steep - 0.07, steep, up));
+        let mut colour = of(&tone.cliff).mix(&slope, ease(rock - 0.12, rock, up));
+        if biome == Biome::Mountain {
+            // Snow stays on the peaks, but not on walls of rock.
+            let high = ease(56.0, 70.0, look.height + 14.0 * (up - 0.8));
+            colour = colour.mix(&of(&stock.snow), high * ease(0.45, 0.6, up));
+        }
+        colour
+    };
+    let mix = &look.mix;
+    let mut colour = match mix.t {
+        0.0 => tone(mix.from),
+        1.0 => tone(mix.to),
+        t => tone(mix.from).mix(&tone(mix.to), t),
+    };
+    if let Some(field) = look.field {
+        let there = ease(4.0, 8.0, look.off_road) * ease(0.8, 0.9, up);
+        colour = colour.mix(&of(&stock.fields[field as usize]), there);
+    }
+    if look.depot < 18.0 {
+        // The guards have trampled everything down.
+        let bare = of(&stock.tones[Biome::Desert as usize].flat);
+        colour = bare.mix(&colour, ease(2.0, 18.0, look.depot));
+    }
+    colour
+}
+
+/// What the ground is made of there.
+fn ground_stuff(up: f32, look: &Look) -> Stuff {
+    let ploughed = look.field == Some(Field::Ploughed);
+    let beach = look.mix.most() == Biome::Coast && look.height < land::WATER + 3.0;
+    let green = look.mix.most() != Biome::Desert && look.off_road > 4.0 && look.depot > 10.0;
+    if green && up > 0.66 && !ploughed && !beach {
+        Stuff::Turf
+    } else {
+        Stuff::Ground
+    }
 }
 
 fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Pieces {
@@ -302,83 +475,135 @@ fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Pieces {
     let on_map = Vec3::new(corner.x % 8192.0, 0.0, corner.y);
     let faces = land.ground(tile, coarse);
     for face in &faces {
-        let colours = std::array::from_fn(|i| {
-            sand(
-                on_map + face.corners[i].with_y(0.0),
-                face.normals[i].y,
-                face.off_road[i],
-            )
+        let up = face.normals.map(|n| n.y);
+        let colours: [Color; 3] = std::array::from_fn(|i| {
+            let at = on_map + face.corners[i].with_y(0.0);
+            ground_colour(at, up[i], &face.looks[i])
         });
-        ground.land(Stuff::Ground, colours, face.corners, face.normals);
+        let stuff = ground_stuff(up[0], &face.looks[0]);
+        ground.land(stuff, colours, face.corners, face.normals);
     }
     skirts(&mut ground, &faces, coarse as f32 * CELL * 0.5);
+    let start = f64::from(tile.x) * f64::from(TILE);
     for strip in land.strips(tile, coarse) {
-        draw_strip(&mut ground, &strip, level);
+        let mix = land.mix(start + f64::from(strip.from[1].x));
+        draw_strip(&mut ground, &strip, &mix, level);
+    }
+    for corners in land.water(tile) {
+        let deep = corners.map(|c| LinearRgba::rgb(c.1, 0.0, 0.0).into());
+        ground.land(Stuff::Water, deep, corners.map(|c| c.0), [Vec3::Y; 3]);
     }
 
     let mut plants = Part::new(false);
     let mut each = land.plants(tile);
     for (plant, at) in &each {
-        let part = match plant {
-            Plant::Pine => &stock.plants[0],
-            Plant::Rock => &stock.plants[1],
-            // Too small to see from far away.
-            Plant::Bush if level == 2 => continue,
-            Plant::Bush => &stock.plants[2],
+        // Too small to see from far away.
+        if *plant == Plant::Bush && level == 2 {
+            continue;
+        }
+        let from = if level == 0 {
+            &stock.plants
+        } else {
+            &stock.far_plants
         };
-        plants.add(part, *at);
+        plants.add(&from[*plant as usize], *at);
     }
     // Too far away to come close before the tile is made again.
     if level > 1 {
         each.clear();
     }
+    let mut grass = Part::new(false);
+    if level == 0 {
+        for (mix, at) in land.grass(tile) {
+            let [from, to] = [mix.from, mix.to].map(|b| stock.tones[b as usize].grass);
+            grass.add(&scenery::tuft(from.mix(&to, mix.t)), at);
+        }
+    }
+    let mut crops = if level < 2 {
+        land.crops(tile)
+    } else {
+        Vec::new()
+    };
+    let mut field = Part::new(false);
+    if level == 1 {
+        for (kind, at) in crops.drain(..) {
+            if let Some(i) = CROPS.iter().position(|f| *f == kind) {
+                field.add(&stock.rows[i], at);
+            }
+        }
+    }
 
     // Few enough to be fine wherever there are shadows.
     let mut things = Part::new(level == 0);
+    let mut moving = Vec::new();
     for jump in land.jumps(tile) {
         things.add(&model::dirt_bank(&jump), jump.at);
     }
     for (kind, at) in land.props(tile) {
-        let mut prop = Part::new(level == 0);
-        draw_prop(&mut prop, kind, at);
+        match kind {
+            PropKind::Turbine => moving.push((
+                Moving::Rotor,
+                at * Transform::from_translation(scenery::ROTOR),
+            )),
+            PropKind::Boat => moving.push((Moving::Boat(at.translation.x), at)),
+            _ => {}
+        }
+        let prop = scenery::landmark(kind, level == 0).unwrap_or_else(|| {
+            let mut prop = Part::new(level == 0);
+            draw_prop(&mut prop, kind, at);
+            prop
+        });
         things.add(&prop, at);
     }
-    let [ground, things, plants] =
-        [ground, things, plants].map(|p| (!p.is_empty()).then(|| p.build()));
+    let [ground, things, plants, grass, field] =
+        [ground, things, plants, grass, field].map(|p| (!p.is_empty()).then(|| p.build()));
     Pieces {
         ground,
         things,
         plants,
         each,
+        grass,
+        field,
+        crops,
+        moving,
+        // Nobody drives through what is far away.
+        loose: if level < 2 {
+            land.loose(tile)
+        } else {
+            Vec::new()
+        },
     }
 }
 
 /// Walls down from the edges, so that nobody looks through the gap between
 /// tiles of different coarseness.
 fn skirts(p: &mut Part, faces: &[land::Face], deep: f32) {
-    let stock = &*STOCK;
     let on_edge = |v: f32| v == 0.0 || v == TILE;
     for face in faces {
         for i in 0..3 {
             let (a, b) = (face.corners[i], face.corners[(i + 1) % 3]);
+            let colour = ground_colour(a, face.normals[i].y, &face.looks[i]);
             let edge = (a.x == b.x && on_edge(a.x)) || (a.z == b.z && on_edge(a.z));
             if edge {
                 let down = Vec3::NEG_Y * deep;
-                p.flat(Stuff::Ground, stock.sand[0], [b, a, a + down]);
-                p.flat(Stuff::Ground, stock.sand[0], [b, a + down, b + down]);
+                p.flat(Stuff::Ground, colour, [b, a, a + down]);
+                p.flat(Stuff::Ground, colour, [b, a + down, b + down]);
             }
         }
     }
 }
 
-fn draw_strip(p: &mut Part, strip: &Strip, level: usize) {
+fn draw_strip(p: &mut Part, strip: &Strip, mix: &Blend, level: usize) {
     let stock = &*STOCK;
-    let colours = match strip.kind {
-        RoadKind::Highway | RoadKind::Half | RoadKind::Loop => &stock.highway,
-        RoadKind::Frontage => &stock.frontage,
-        RoadKind::Dirt => &stock.dirt,
+    let shade = (random(strip.n, 3, 72) * 3.0) as usize % 3;
+    let colour = match strip.kind {
+        RoadKind::Highway | RoadKind::Half | RoadKind::Loop => stock.highway[shade],
+        RoadKind::Frontage => stock.frontage[shade],
+        RoadKind::Dirt => {
+            let of = |b: Biome| stock.tones[b as usize].dirt[shade];
+            of(mix.from).mix(&of(mix.to), mix.t)
+        }
     };
-    let colour = colours[(random(strip.n, 3, 72) * 3.0) as usize % 3];
     let stuff = match strip.kind {
         RoadKind::Dirt => Stuff::Ground,
         _ => Stuff::Road,
@@ -476,5 +701,7 @@ fn draw_prop(p: &mut Part, kind: PropKind, at: Transform) {
                 p.block(WHITE, Vec3::new(0.8, 0.2, 0.05), barb);
             }
         }
+        // `scenery` draws the others.
+        _ => {}
     }
 }

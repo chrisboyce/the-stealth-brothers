@@ -3,6 +3,7 @@
 //! Built from the same numbers on every device, so none of it is sent.
 
 use crate::Layer;
+use crate::biome::Biome;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -155,16 +156,66 @@ pub enum Plant {
     Pine,
     Rock,
     Bush,
+    Oak,
+    Palm,
 }
 
 impl Plant {
+    /// In the order of their numbers.
+    pub const ALL: [Plant; 5] = [
+        Plant::Pine,
+        Plant::Rock,
+        Plant::Bush,
+        Plant::Oak,
+        Plant::Palm,
+    ];
+
+    /// What grows in a biome, for a random number from 0 to 1. Not always
+    /// anything.
+    pub(crate) fn of(biome: Biome, p: f32) -> Option<Self> {
+        let (kinds, last): (&[(f32, Plant)], _) = match biome {
+            Biome::Desert => (
+                &[(0.05, Plant::Pine), (0.36, Plant::Rock)],
+                Some(Plant::Bush),
+            ),
+            Biome::Farm => (&[(0.6, Plant::Oak), (0.9, Plant::Bush)], None),
+            Biome::Mountain => (
+                &[(0.86, Plant::Pine), (0.95, Plant::Rock)],
+                Some(Plant::Bush),
+            ),
+            Biome::Coast => (
+                &[(0.46, Plant::Palm), (0.6, Plant::Rock), (0.95, Plant::Bush)],
+                None,
+            ),
+        };
+        kinds.iter().find(|k| p < k.0).map(|k| k.1).or(last)
+    }
+
+    pub fn is_tree(self) -> bool {
+        matches!(self, Plant::Pine | Plant::Oak | Plant::Palm)
+    }
+
     /// Radius and height of what a car bumps into. Bushes give way.
     fn solid(self) -> Option<(f32, f32)> {
         match self {
             Plant::Pine => Some((0.25, 4.0)),
+            Plant::Oak => Some((0.45, 3.5)),
+            Plant::Palm => Some((0.28, 4.0)),
             Plant::Rock => Some((0.95, 1.2)),
             Plant::Bush => None,
         }
+    }
+
+    /// The same for a part of a bigger collider, which cannot be stretched.
+    pub(crate) fn solid_at(self, at: Transform) -> Option<(Vec3, Quat, Collider)> {
+        let (radius, tall) = self.solid()?;
+        let size = at.scale.y;
+        let middle = at.translation + Vec3::Y * tall / 2.0 * size;
+        Some((
+            middle,
+            at.rotation,
+            Collider::cylinder(radius * size, tall * size),
+        ))
     }
 
     pub(crate) fn collider(self, at: Transform) -> Option<(Collider, Transform)> {

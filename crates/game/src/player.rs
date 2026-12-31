@@ -15,7 +15,8 @@ use tsb_sim::ground::Map;
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::Trigger;
 use tsb_sim::{
-    Assist, Car, DriverInput, Fired, Ground, Land, Layer, MySeat, Seat, SeatRequest, Wheels, course,
+    Assist, Car, DriverInput, Fired, Ground, Land, Layer, MySeat, Seat, SeatRequest, Wheels,
+    course, land,
 };
 
 /// Along the road, towards +X.
@@ -853,7 +854,13 @@ fn walk(
             fp.falling = 0.0;
             fp.grounded = true;
         }
-        if feet.y < -40.0 {
+        // Waves carry back whoever wades out too far.
+        let deep = land::WATER - feet.y;
+        if deep > 1.1 && !course::is_here(feet) {
+            let sea = land.sea(origin.along(feet.x));
+            feet.z -= sea * 10.0 * (deep - 1.1).min(1.0) * time.delta_secs();
+        }
+        if feet.y < land::ABYSS {
             feet = if course::is_here(feet) {
                 start_position(0)
             } else {

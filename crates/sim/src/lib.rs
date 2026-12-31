@@ -5,6 +5,7 @@
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 pub mod autopilot;
+pub mod biome;
 pub mod car;
 pub mod course;
 pub mod depot;

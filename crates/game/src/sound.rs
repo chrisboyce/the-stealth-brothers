@@ -2,6 +2,7 @@
 //! no sound files.
 
 use crate::cars::{Impact, Shot};
+use crate::smash::Smash;
 use bevy::audio::{AudioSource, PlaybackMode, Volume};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -29,6 +30,7 @@ struct Sounds {
     skid: Handle<AudioSource>,
     shot: Handle<AudioSource>,
     crash: Handle<AudioSource>,
+    crunch: Handle<AudioSource>,
     click: Handle<AudioSource>,
     quiet_shot: Handle<AudioSource>,
     boom: Handle<AudioSource>,
@@ -111,6 +113,17 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
         let thump = (TAU * (70.0 * t - 40.0 * t * t)).sin() * (-t * 11.0).exp();
         (dull * (-t * 13.0).exp() * 1.8 + thump).tanh() * 0.9
     });
+    // Wood and straw that break: a few snaps close together.
+    let mut dry = 0.0;
+    let crunch = add(0.3, &mut |i, t| {
+        dry += (noise(i) - dry) * 0.55;
+        let snaps: f32 = [0.0, 0.035, 0.08, 0.15]
+            .into_iter()
+            .filter(|s| t >= *s)
+            .map(|s| (-(t - s) * 60.0).exp() * (1.0 - s * 4.0))
+            .sum();
+        (dry * snaps * 1.3).tanh() * 0.8
+    });
     let click = add(0.09, &mut |i, t| {
         (noise(i) * 0.25 + (t * 320.0 * TAU).sin()) * (-t * 55.0).exp() * 0.6
     });
@@ -166,6 +179,7 @@ fn make_sounds(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>)
         skid,
         shot,
         crash,
+        crunch,
         click,
         quiet_shot,
         boom,
@@ -273,6 +287,7 @@ fn one_offs(
     mut shots: MessageReader<Shot>,
     mut impacts: MessageReader<Impact>,
     mut seats: MessageReader<SeatRequest>,
+    mut smashes: MessageReader<Smash>,
 ) {
     let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
     let mut play = |source: &Handle<AudioSource>, volume: f32, speed: f32| {
@@ -310,6 +325,12 @@ fn one_offs(
             volume,
             1.25 - 0.4 * (impact.strength / 15.0).min(1.0),
         );
+    }
+    // Many things can break at once, but only so many can be heard.
+    for smash in smashes.read().take(3) {
+        let volume = smash.hard.sqrt() * 0.55 * near(smash.at, ear);
+        let wobble = course::random((smash.at.x * 31.0) as i32, 1, 5) * 0.5;
+        play(&sounds.crunch, volume, 0.8 + wobble);
     }
     for _ in seats.read() {
         play(&sounds.click, 0.5, 1.0);

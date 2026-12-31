@@ -7,6 +7,7 @@ use crate::course::random;
 use crate::depot::{self, Alarm, Depot, Site};
 use crate::fight::{self, Help, Hurt, Life, Noise, Wounds};
 use crate::fleet::{Car, Effort};
+use crate::ground::Land;
 use crate::nav::Nav;
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -528,6 +529,8 @@ fn can_see(space: &SpatialQuery, from: Vec3, to: Vec3, not: Option<Entity>) -> b
 fn look(
     time: Res<Time>,
     space: SpatialQuery,
+    land: Res<Land>,
+    origin: Res<Origin>,
     preys: Res<Preys>,
     mut depots: Query<(Entity, &Depot, &mut Patrol)>,
     mut guards: Query<(&mut Guard, &mut Brain, &Transform)>,
@@ -576,9 +579,9 @@ fn look(
                         return None;
                     }
                     let chest = p.eye - Vec3::Y * if p.crouched { 0.3 } else { 0.5 };
-                    let seen = [p.eye, chest]
-                        .into_iter()
-                        .any(|spot| can_see(&space, eye, spot, p.car));
+                    let seen = [p.eye, chest].into_iter().any(|spot| {
+                        can_see(&space, eye, spot, p.car) && !land.is_screened(eye, spot, &origin)
+                    });
                     let still = if p.speed < 0.5 { 0.6 } else { 1.0 };
                     let sure = (0.15 + 4.0 * (1.0 - far / range).powi(2)) * still;
                     let sure = if loud { sure.max(1.5) } else { sure };

@@ -221,8 +221,15 @@ fn solids(land: &Generated, tile: IVec2) -> Vec<(Collider, Transform)> {
         return Vec::new();
     }
     let mut out = vec![(depot::solid_ground(ground), Transform::default())];
-    let plants = land.plants(tile).into_iter();
-    out.extend(plants.filter_map(|(plant, at)| plant.collider(at)));
+    // As one, because a forest has very many.
+    let plants: Vec<_> = land
+        .plants(tile)
+        .into_iter()
+        .filter_map(|(plant, at)| plant.solid_at(at))
+        .collect();
+    if !plants.is_empty() {
+        out.push((Collider::compound(plants), Transform::default()));
+    }
     for jump in land.jumps(tile) {
         out.extend(Collider::convex_hull(&jump.points()).map(|c| (c, jump.at)));
     }

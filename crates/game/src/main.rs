@@ -17,6 +17,8 @@ mod perf;
 mod pictures;
 mod player;
 mod scene;
+mod scenery;
+mod smash;
 mod sound;
 mod startup_ok;
 mod surface;
@@ -102,7 +104,7 @@ fn main() -> AppExit {
             player::plugin,
             cars::plugin,
             depot::plugin,
-            highway::plugin,
+            (highway::plugin, smash::plugin),
             menu::plugin,
             hud::plugin,
             sound::plugin,

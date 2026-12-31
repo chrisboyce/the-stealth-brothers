@@ -398,14 +398,14 @@ pub fn pine(fine: bool) -> Part {
     {
         let colour = ["3a5b3c", "436743", "4d7249", "587d50"][i];
         let turn = Quat::from_euler(EulerRot::YXZ, i as f32 * 0.7, 0.04, 0.0);
-        p.cone(
-            (colour, Stuff::Leaf),
-            r,
-            0.03,
-            h,
-            7,
-            at(0.0, y, 0.0).with_rotation(turn),
-        );
+        let place = at(0.0, y, 0.0).with_rotation(turn);
+        if fine {
+            p.cone((colour, Stuff::Leaf), r, 0.03, h, 7, place);
+        } else {
+            // A forest has very many.
+            let foot = place * at(0.0, -h / 2.0, 0.0);
+            p.tent((colour, Stuff::Leaf), r, h, 7, foot);
+        }
     }
     p
 }

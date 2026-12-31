@@ -8,7 +8,7 @@
 use crate::car::{self, Pedals, Wheels};
 use crate::depot::{self, Depot, Site};
 use crate::ground::Land;
-use crate::{Layer, course};
+use crate::{Layer, course, land};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_real_timer;
@@ -604,6 +604,8 @@ fn drive_mine(
     space: SpatialQuery,
     seat: Res<MySeat>,
     input: Res<DriverInput>,
+    land: Res<Land>,
+    origin: Res<Origin>,
     mut cars: Query<
         (
             Entity,
@@ -659,6 +661,13 @@ fn drive_mine(
             &mut spin,
             &mut wheels,
         );
+        let deep = land::WATER - (at.0.y - car::RIDE_HEIGHT);
+        if deep > 0.0 && !course::is_here(at.0) {
+            let sea = land.sea(origin.along(at.0.x));
+            if sea != 0.0 {
+                car::wade(time.delta_secs(), deep, sea, &mut velocity);
+            }
+        }
         *effort = Effort {
             gas: driver.map_or(0.0, |p| p.gas.max(p.brake * f32::from(wheels.speed < 1.0))),
             slip: wheels.slip,
@@ -683,7 +692,7 @@ fn help_up(
     >,
 ) {
     for (wheels, mut at, mut turn, mut velocity, mut spin) in &mut cars {
-        let fell = at.0.y < -40.0;
+        let fell = at.0.y < land::ABYSS;
         if fell {
             at.0 = if course::is_here(at.0) {
                 course::PARKING[0].0

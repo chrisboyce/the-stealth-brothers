@@ -6,8 +6,10 @@ use crate::surface::{Paint, Surface};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
+use tsb_net::Origin;
+use tsb_sim::biome::{Biome, Blend};
 use tsb_sim::course::{self, Plant};
-use tsb_sim::{Targets, range::TargetPlaces};
+use tsb_sim::{Land, Targets, range::TargetPlaces};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(model::paint(model::HORIZON)))
@@ -17,7 +19,7 @@ pub fn plugin(app: &mut App) {
             ..default()
         })
         .add_systems(Startup, setup)
-        .add_systems(Update, (tip_targets, carry_sky));
+        .add_systems(Update, (tip_targets, carry_sky, change_air));
 }
 
 /// The meshes of what grows and lies about.
@@ -34,7 +36,7 @@ impl Plants {
         let mesh = match plant {
             Plant::Pine => &self.0[0],
             Plant::Rock => &self.0[1],
-            Plant::Bush => &self.0[2],
+            _ => &self.0[2],
         };
         let mut entity = commands.spawn((mesh.mesh(), paint.clone(), at));
         if plant == Plant::Bush {
@@ -73,15 +75,16 @@ fn setup(
         }
         .build(),
     ));
+    let sky = materials.add(StandardMaterial {
+        unlit: true,
+        fog_enabled: false,
+        cull_mode: None,
+        ..default()
+    });
     commands.spawn((
         Sky,
         Mesh3d(meshes.add(model::sky().build())),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            unlit: true,
-            fog_enabled: false,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(sky),
         NotShadowCaster,
         NotShadowReceiver,
         NoFrustumCulling,
@@ -132,6 +135,62 @@ fn tip_targets(
             let tip = Quat::from_rotation_x(target.1 * target.1 * 1.5);
             at.rotation = places.0[target.0].rotation * tip;
         }
+    }
+}
+
+/// The colour of the horizon and how thick the air is.
+fn air(biome: Biome) -> (LinearRgba, f32) {
+    let (colour, haze) = match biome {
+        Biome::Desert => (model::HORIZON, 0.0042),
+        Biome::Farm => ("d8e7dc", 0.0036),
+        Biome::Mountain => ("c3d6dc", 0.0046),
+        Biome::Coast => ("cbe5ef", 0.0032),
+    };
+    (model::paint(colour).to_linear(), haze)
+}
+
+/// Every biome has its own air, which changes as slowly as the land.
+fn change_air(
+    land: Res<Land>,
+    origin: Res<Origin>,
+    mut cameras: Query<(&Transform, &mut DistanceFog)>,
+    sky: Query<&MeshMaterial3d<StandardMaterial>, With<Sky>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut clear: ResMut<ClearColor>,
+    mut last: Local<Option<Blend>>,
+) {
+    let (Ok((at, mut fog)), Ok(sky)) = (cameras.single_mut(), sky.single()) else {
+        return;
+    };
+    let mix = if course::is_here(at.translation) {
+        let from = Biome::Desert;
+        Blend {
+            from,
+            to: from,
+            t: 0.0,
+        }
+    } else {
+        land.mix(origin.along(at.translation.x))
+    };
+    if last.replace(mix) == Some(mix) {
+        return;
+    }
+    let [from, to] = [mix.from, mix.to].map(air);
+    let horizon = from.0.mix(&to.0, mix.t);
+    fog.color = horizon.into();
+    fog.falloff = FogFalloff::ExponentialSquared {
+        density: mix.blend(|b| air(b).1),
+    };
+    clear.0 = horizon.into();
+    if let Some(mut sky) = materials.get_mut(&sky.0) {
+        // The sky's own colours are the desert's.
+        let desert = air(Biome::Desert).0;
+        sky.base_color = LinearRgba::rgb(
+            horizon.red / desert.red,
+            horizon.green / desert.green,
+            horizon.blue / desert.blue,
+        )
+        .into();
     }
 }
 

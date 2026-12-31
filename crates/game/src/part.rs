@@ -30,6 +30,10 @@ pub enum Stuff {
     Stone = 11,
     Road = 12,
     Leaf = 13,
+    /// Ground with grass on it.
+    Turf = 14,
+    /// Its colour is how deep it is.
+    Water = 15,
 }
 
 /// Colours that say what something is made of. Any other is paint.
@@ -423,6 +427,46 @@ impl Part {
             circle((top - c).max(0.001), y, sides),
         ]);
         self.solid(dye, &solid, at, Shape::Round, 50.0)
+    }
+
+    /// Pointed and open below, standing on its foot, for trees: it leaves out
+    /// what nobody sees.
+    pub fn tent<'a>(
+        &mut self,
+        dye: impl Into<Dye<'a>>,
+        radius: f32,
+        height: f32,
+        sides: u32,
+        at: Transform,
+    ) -> &mut Self {
+        let foot = circle(radius, 0.0, sides);
+        let mut corners = Vec::new();
+        for i in 0..foot.len() {
+            corners.extend([foot[i], foot[(i + 1) % foot.len()], Vec3::Y * height]);
+        }
+        self.solid(dye, &corners, at, Shape::Free, 0.0)
+    }
+
+    /// A leaf seen from both sides, with its corners in order around it. It is
+    /// lit like the ground, so that a field of them does not flicker.
+    pub fn blade(&mut self, colour: &str, corners: [Vec3; 4]) -> &mut Self {
+        let [a, b, c, d] = corners;
+        self.spike(paint(colour), [a, b, c]);
+        if c != d {
+            self.spike(paint(colour), [a, c, d]);
+        }
+        self
+    }
+
+    /// The same with three corners.
+    pub fn spike(&mut self, colour: Color, corners: [Vec3; 3]) -> &mut Self {
+        let [a, b, c] = corners;
+        let out = (b - a).cross(c - a).normalize_or_zero() * 0.3;
+        for (way, corners) in [(out, [a, b, c]), (-out, [a, c, b])] {
+            let normal = (way + Vec3::Y).normalize();
+            self.land(Stuff::Leaf, [colour; 3], corners, [normal; 3]);
+        }
+        self
     }
 
     /// A round bar between two points.

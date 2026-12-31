@@ -5,6 +5,7 @@
 
 use crate::player::{FirstPerson, GoTo, Options, Place};
 use crate::{cars, depot, detail, highway, hud, menu, perf, player, scene, surface, update};
+use avian3d::prelude::{LinearVelocity, Position, Rotation};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::camera::RenderTarget;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -16,19 +17,23 @@ use bevy::winit::WinitPlugin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tsb_net::{NetCommand, NetPlugin, Origin};
-use tsb_sim::car::Pedals;
+use tsb_sim::biome::Biome;
+use tsb_sim::car::{Pedals, RIDE_HEIGHT};
 use tsb_sim::course::Plant;
 use tsb_sim::depot as plan;
 use tsb_sim::fight::{Act, Arms, Gun};
 use tsb_sim::ground::NextMap;
 use tsb_sim::guards::Guard;
+use tsb_sim::land::{
+    Field, LooseKind, PATCH, PropKind, TILE, World, section_start, split, tile_at,
+};
 use tsb_sim::range::Trigger;
 use tsb_sim::{
     Car, DriverInput, Land, MySeat, Seat, SeatRequest, SimPlugin, autopilot, course, fleet,
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 37] = [
+const SCRIPT: [(u32, &str, Scene); 53] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -133,6 +138,64 @@ const SCRIPT: [(u32, &str, Scene); 37] = [
     (5200, "highway-6", Scene::Road { chase: true }),
     (5800, "highway-7", Scene::Road { chase: false }),
     (6400, "highway-8", Scene::Road { chase: true }),
+    // Every biome: beside the road, from above, and where it turns into the next.
+    (6500, "biome-farm-1", Scene::Biome(Biome::Farm, View::Road)),
+    (6600, "biome-farm-2", Scene::Biome(Biome::Farm, View::Above)),
+    (
+        6700,
+        "biome-farm-3",
+        Scene::Biome(Biome::Farm, View::Change),
+    ),
+    (
+        6800,
+        "biome-farm-4",
+        Scene::Biome(Biome::Farm, View::Beside(PropKind::Barn)),
+    ),
+    (
+        6900,
+        "biome-mountain-1",
+        Scene::Biome(Biome::Mountain, View::Road),
+    ),
+    (
+        7000,
+        "biome-mountain-2",
+        Scene::Biome(Biome::Mountain, View::Above),
+    ),
+    (
+        7100,
+        "biome-mountain-3",
+        Scene::Biome(Biome::Mountain, View::Change),
+    ),
+    (
+        7200,
+        "biome-mountain-4",
+        Scene::Biome(Biome::Mountain, View::Beside(PropKind::Cabin)),
+    ),
+    (
+        7300,
+        "biome-coast-1",
+        Scene::Biome(Biome::Coast, View::Road),
+    ),
+    (
+        7400,
+        "biome-coast-2",
+        Scene::Biome(Biome::Coast, View::Above),
+    ),
+    (
+        7500,
+        "biome-coast-3",
+        Scene::Biome(Biome::Coast, View::Change),
+    ),
+    (
+        7600,
+        "biome-coast-4",
+        Scene::Biome(Biome::Coast, View::Beside(PropKind::Lighthouse)),
+    ),
+    // A car goes through things.
+    (7700, "smash-1-corn", Scene::Smash(None)),
+    (7800, "smash-2-bales", Scene::Smash(Some(LooseKind::Bale))),
+    (7900, "smash-3-stand", Scene::Smash(Some(LooseKind::Stand))),
+    (8000, "smash-4-logs", Scene::Smash(Some(LooseKind::Log))),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,6 +219,87 @@ enum Scene {
     Road {
         chase: bool,
     },
+    Biome(Biome, View),
+    /// A car through one of these, or through corn.
+    Smash(Option<LooseKind>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    /// Along the road, from the verge.
+    Road,
+    Above,
+    /// The same, halfway into the next biome.
+    Change,
+    /// In front of a thing.
+    Beside(PropKind),
+}
+
+/// Where to stand for a picture of a biome, and what to look at.
+fn view_of(land: &World, biome: Biome, view: View) -> Option<(f64, f32, f32, Vec3)> {
+    let found = |along: &f64| {
+        let share = land.mix(*along).share(biome);
+        let later = land.mix(*along + 50.0).share(biome);
+        match view {
+            View::Change => share < 0.6 && share > later,
+            _ => share == 1.0 && land.mix(*along + 400.0).share(biome) == 1.0,
+        }
+    };
+    let mut places = (10..4000).map(|i| f64::from(i) * 50.0).filter(found);
+    let above = Vec3::new(90.0, -28.0, 0.0);
+    match view {
+        View::Road => places.next().map(|along| {
+            let z = land.lane(along, true) + 5.5;
+            (along, z, 0.0, Vec3::new(40.0, 0.5, -3.0))
+        }),
+        View::Above | View::Change => places.next().map(|along| {
+            let z = land.lane(along, true);
+            (along, z, 32.0, above)
+        }),
+        View::Beside(kind) => places.find_map(|along| {
+            let (k, _) = split(along);
+            let prop = *land.section(k).props.iter().find(|p| p.kind == kind)?;
+            let front = Quat::from_rotation_y(prop.yaw) * Vec3::new(9.0, 0.0, -24.0);
+            let along = section_start(k) + f64::from(prop.at.x + front.x);
+            Some((along, prop.at.y + front.z, 0.0, -front + Vec3::Y * 4.0))
+        }),
+    }
+}
+
+/// The first of these things along the road, or the first corn: how far along
+/// it is, and its Z.
+fn first_of(land: &World, kind: Option<LooseKind>) -> Option<(f64, f32)> {
+    (1..400).find_map(|k| {
+        let start = section_start(k);
+        if let Some(kind) = kind {
+            let thing = land.section(k).loose.iter().find(|l| l.kind == kind)?.at;
+            return Some((start + f64::from(thing.x), thing.y));
+        }
+        if land.site(k, &Origin::default()).is_some() {
+            return None;
+        }
+        // Tiles near the road, and three patches of corn in a row.
+        (0..20).find_map(|i| {
+            let along = start + f64::from(i) * f64::from(TILE);
+            let tile = tile_at(along, land.lane(along, true));
+            (-1..=1).find_map(|j| {
+                let tile = tile + IVec2::Y * j;
+                let corn = land.crops(tile).into_iter();
+                let corn: Vec<_> = corn
+                    .filter(|c| c.0 == Field::Corn)
+                    .map(|c| c.1.translation)
+                    .collect();
+                let first = corn.iter().find(|a| {
+                    let next = |far: f32| Vec2::new(a.x + far, a.z);
+                    let there = |at: Vec2| corn.iter().any(|b| b.xz().distance(at) < 1.0);
+                    there(next(PATCH)) && there(next(PATCH * 2.0))
+                })?;
+                let start = f64::from(tile.x) * f64::from(TILE);
+                let z = tile.y as f32 * TILE + first.z;
+                Some((start + f64::from(first.x + PATCH), z))
+            })
+        })
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -218,7 +362,7 @@ pub fn run(folder: &str, from: &str) -> AppExit {
         player::plugin,
         cars::plugin,
         depot::plugin,
-        highway::plugin,
+        (highway::plugin, crate::smash::plugin),
         hud::plugin,
         perf::plugin,
         FrameTimeDiagnosticsPlugin::default(),
@@ -251,7 +395,7 @@ fn act(
     mut players: Query<&mut FirstPerson>,
     land: Res<Land>,
     origin: Res<Origin>,
-    cars: Query<(&Car, &Transform)>,
+    cars: Query<(&Car, &Transform, Entity)>,
     guards: Query<(&Guard, &Transform)>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -372,6 +516,44 @@ fn act(
             }
             None
         }
+        Scene::Biome(biome, view) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            if let Some((along, z, up, look)) = view_of(&land, *biome, *view) {
+                let at = land.on_ground(along, z, &origin) + Vec3::Y * up;
+                for mut fp in &mut players {
+                    fp.put(at, at + Vec3::Y * 1.7 + look);
+                }
+            }
+            None
+        }
+        Scene::Smash(kind) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            if let Some((along, z)) = first_of(&land, *kind) {
+                let at = land.on_ground(along, z, &origin);
+                for mut fp in &mut players {
+                    let from = land.on_ground(along + 7.0, z + 6.0, &origin) + Vec3::Y * 2.0;
+                    fp.put(from, at + Vec3::Y * 0.7);
+                }
+                const SPEED: f32 = 22.0;
+                let car = cars.iter().find(|c| !course::is_here(c.1.translation));
+                if frame + 38 == *due
+                    && let Some((_, _, car)) = car
+                {
+                    let from = land.on_ground(along - 13.0, z, &origin);
+                    let way = (at - from).normalize();
+                    commands.entity(car).insert((
+                        Position(from + Vec3::Y * (RIDE_HEIGHT + 0.1)),
+                        Rotation(Transform::default().looking_to(way, Vec3::Y).rotation),
+                        LinearVelocity(way * SPEED),
+                    ));
+                }
+            }
+            None
+        }
         Scene::Drive { chase } => {
             options.chase = *chase;
             Some(Seat::Driver)
@@ -406,7 +588,7 @@ fn act(
                 let far = |t: &Transform| t.translation.distance(here);
                 far(a.1).total_cmp(&far(b.1))
             });
-        if let Some((car, _)) = car {
+        if let Some((car, ..)) = car {
             requests.write(SeatRequest::Take {
                 car: car.id,
                 seat: wanted,
@@ -426,7 +608,7 @@ fn steer(
     seat: Res<MySeat>,
     land: Res<Land>,
     origin: Res<Origin>,
-    cars: Query<(&Transform, &avian3d::prelude::LinearVelocity), With<Car>>,
+    cars: Query<(&Transform, &LinearVelocity), With<Car>>,
     mut input: ResMut<DriverInput>,
     mut trigger: ResMut<Trigger>,
 ) {

@@ -12,6 +12,7 @@
 //! `along` is metres from the beginning of the world, which this device's zero
 //! ([`Origin`]) is not. Z is the same everywhere.
 
+use crate::biome::{Biome, Blend};
 use crate::course::{Plant, random, smoothstep};
 use crate::depot::{self, Site};
 use bevy::prelude::*;
@@ -38,6 +39,34 @@ const HIGHWAY_ON_PLAN: f32 = -62.0;
 const LOOP: f32 = 136.0;
 /// Flat ground around the depot's land becomes hilly over this distance.
 const LEVEL: f32 = 110.0;
+
+/// How high the sea is. Roads by the sea are always higher than this.
+pub const WATER: f32 = -6.0;
+/// The bottom of the sea.
+const SEA_BED: f32 = -9.5;
+/// Lower than any valley. What is down here has fallen out of the world.
+pub const ABYSS: f32 = -150.0;
+
+/// A field with the lane beside it, along the road and across.
+const FIELD: Vec2 = Vec2::new(80.0, 112.0);
+/// Crops stand in squares of this size.
+pub const PATCH: f32 = 8.0;
+/// Crops grow on slopes up to this.
+const STEEPEST_FIELD: f32 = 0.4;
+
+/// What stands where: how many in a section, about, and how near and far from
+/// the middle of the highway.
+const LANDMARKS: [(PropKind, Biome, f32, f32, f32); 9] = [
+    (PropKind::Barn, Biome::Farm, 0.8, 32.0, 75.0),
+    (PropKind::Silo, Biome::Farm, 0.8, 30.0, 75.0),
+    (PropKind::Turbine, Biome::Farm, 2.2, 60.0, 190.0),
+    (PropKind::Cabin, Biome::Mountain, 0.8, 24.0, 70.0),
+    (PropKind::Lookout, Biome::Mountain, 0.5, 30.0, 90.0),
+    (PropKind::Logs, Biome::Mountain, 1.5, 15.0, 34.0),
+    (PropKind::Lighthouse, Biome::Coast, 0.5, 22.0, 60.0),
+    (PropKind::Boat, Biome::Coast, 3.0, 90.0, 260.0),
+    (PropKind::Cabin, Biome::Coast, 0.8, 24.0, 60.0),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RoadKind {
@@ -121,6 +150,15 @@ pub enum PropKind {
     Sign {
         right: bool,
     },
+    Barn,
+    Silo,
+    Turbine,
+    Cabin,
+    /// A tower from which rangers look out for fires.
+    Lookout,
+    Logs,
+    Lighthouse,
+    Boat,
 }
 
 impl PropKind {
@@ -138,11 +176,40 @@ impl PropKind {
             (Vec3::new(0.16, 3.4, 0.16), Vec3::new(1.3, 1.7, 0.0)),
             (Vec3::new(4.2, 1.7, 0.14), Vec3::new(0.0, 3.0, 0.1)),
         ];
+        const BARN: &[(Vec3, Vec3)] = &[(Vec3::new(11.0, 8.0, 15.0), Vec3::new(0.0, 3.0, 0.0))];
+        const SILO: &[(Vec3, Vec3)] = &[(Vec3::new(4.2, 11.0, 4.2), Vec3::new(0.0, 4.5, 0.0))];
+        const TURBINE: &[(Vec3, Vec3)] = &[(Vec3::new(1.9, 40.0, 1.9), Vec3::new(0.0, 19.0, 0.0))];
+        const CABIN: &[(Vec3, Vec3)] = &[(Vec3::new(9.0, 5.0, 7.0), Vec3::new(0.0, 1.5, 0.0))];
+        const LOOKOUT: &[(Vec3, Vec3)] = &[
+            (Vec3::new(0.4, 13.0, 0.4), Vec3::new(-2.15, 5.0, -2.15)),
+            (Vec3::new(0.4, 13.0, 0.4), Vec3::new(2.15, 5.0, -2.15)),
+            (Vec3::new(0.4, 13.0, 0.4), Vec3::new(-2.15, 5.0, 2.15)),
+            (Vec3::new(0.4, 13.0, 0.4), Vec3::new(2.15, 5.0, 2.15)),
+            (Vec3::new(6.0, 3.0, 6.0), Vec3::new(0.0, 12.5, 0.0)),
+        ];
+        const LOGS: &[(Vec3, Vec3)] = &[(Vec3::new(6.0, 1.8, 2.5), Vec3::new(0.0, 0.9, 0.0))];
+        const LIGHTHOUSE: &[(Vec3, Vec3)] =
+            &[(Vec3::new(5.0, 24.0, 5.0), Vec3::new(0.0, 10.0, 0.0))];
+        const BOAT: &[(Vec3, Vec3)] = &[(Vec3::new(3.2, 3.0, 10.0), Vec3::new(0.0, 0.8, 0.0))];
         match self {
             PropKind::Pole => POLE,
             PropKind::Billboard => BILLBOARD,
             PropKind::Sign { .. } => SIGN,
+            PropKind::Barn => BARN,
+            PropKind::Silo => SILO,
+            PropKind::Turbine => TURBINE,
+            PropKind::Cabin => CABIN,
+            PropKind::Lookout => LOOKOUT,
+            PropKind::Logs => LOGS,
+            PropKind::Lighthouse => LIGHTHOUSE,
+            PropKind::Boat => BOAT,
         }
+    }
+
+    /// Metres from its middle to its furthest corner on the ground.
+    pub fn radius(self) -> f32 {
+        let far = |(size, at): &(Vec3, Vec3)| (at.xz().abs() + size.xz() / 2.0).length();
+        self.solids().iter().map(far).fold(0.0, f32::max)
     }
 }
 
@@ -152,6 +219,28 @@ pub struct Prop {
     pub kind: PropKind,
     pub at: Vec2,
     pub yaw: f32,
+}
+
+/// What grows on a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Wheat,
+    Corn,
+    Sunflowers,
+    Ploughed,
+    Pasture,
+}
+
+impl Field {
+    /// How tall it stands, for hiding in. Nothing for bare fields.
+    pub fn tall(self) -> f32 {
+        match self {
+            Field::Wheat => 0.95,
+            Field::Corn => 2.3,
+            Field::Sunflowers => 1.7,
+            Field::Ploughed | Field::Pasture => 0.0,
+        }
+    }
 }
 
 /// A jump on a side road.
@@ -171,12 +260,106 @@ pub struct Stray {
     pub look: u8,
 }
 
+/// Things to drive through. They fly off and never slow a car down, so every
+/// device decides about them for itself and nothing is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LooseKind {
+    /// A piece of a wooden fence, 3 metres.
+    Rail,
+    Bale,
+    Scarecrow,
+    /// A stand with fruit.
+    Stand,
+    Log,
+    Boxes,
+    Cone,
+    Parasol,
+    Tumbleweed,
+}
+
+impl LooseKind {
+    /// In the order of their numbers.
+    pub const ALL: [LooseKind; 9] = [
+        LooseKind::Rail,
+        LooseKind::Bale,
+        LooseKind::Scarecrow,
+        LooseKind::Stand,
+        LooseKind::Log,
+        LooseKind::Boxes,
+        LooseKind::Cone,
+        LooseKind::Parasol,
+        LooseKind::Tumbleweed,
+    ];
+
+    /// How close a car must come to hit it.
+    pub fn radius(self) -> f32 {
+        match self {
+            LooseKind::Rail | LooseKind::Log | LooseKind::Stand => 1.1,
+            LooseKind::Bale | LooseKind::Boxes => 0.8,
+            LooseKind::Tumbleweed => 0.6,
+            LooseKind::Scarecrow | LooseKind::Parasol => 0.5,
+            LooseKind::Cone => 0.3,
+        }
+    }
+
+    /// How some of them stand together, how many, and how far apart. Two
+    /// kinds are for everywhere.
+    fn groups(biome: Biome) -> [(LooseKind, Row, i32, f32); 4] {
+        use LooseKind::*;
+        match biome {
+            Biome::Desert => [
+                (Tumbleweed, Row::Lane, 7, 11.0),
+                (Rail, Row::Edge, 12, 3.1),
+                (Boxes, Row::Pile, 6, 1.7),
+                (Cone, Row::Lane, 9, 6.0),
+            ],
+            Biome::Farm => [
+                (Rail, Row::Edge, 18, 3.1),
+                (Bale, Row::Across, 4, 2.6),
+                (Scarecrow, Row::Edge, 5, 13.0),
+                (Stand, Row::Edge, 4, 4.0),
+            ],
+            Biome::Mountain => [
+                (Rail, Row::Edge, 14, 3.1),
+                (Log, Row::Across, 3, 4.0),
+                (Boxes, Row::Pile, 5, 1.7),
+                (Cone, Row::Lane, 9, 6.0),
+            ],
+            Biome::Coast => [
+                (Parasol, Row::Edge, 8, 5.0),
+                (Rail, Row::Edge, 12, 3.1),
+                (Stand, Row::Edge, 4, 4.0),
+                (Boxes, Row::Pile, 5, 1.7),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    /// Beside the road, along it.
+    Edge,
+    /// Across the road.
+    Across,
+    /// Along the road, on it.
+    Lane,
+    Pile,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Loose {
+    pub kind: LooseKind,
+    pub at: Vec2,
+    pub yaw: f32,
+}
+
 pub struct Section {
     pub k: i32,
     pub roads: Vec<Road>,
     pub props: Vec<Prop>,
     pub jumps: Vec<Jump>,
     pub strays: Vec<Stray>,
+    pub loose: Vec<Loose>,
     /// The highway's Z where the depot is, and whether its yard is on the +Z side.
     depot: Option<(f32, bool)>,
 }
@@ -188,6 +371,15 @@ impl Section {
             .iter()
             .map(|r| r.distance(x, z))
             .fold(f32::MAX, f32::min)
+    }
+
+    /// Z of the middle of the highway, also where it splits.
+    pub fn middle(&self, x: f32) -> f32 {
+        let first = self.roads[0].at(x).0;
+        match self.roads[0].kind {
+            RoadKind::Half => (first + self.roads[1].at(x).0) / 2.0,
+            _ => first,
+        }
     }
 
     /// The corner of the depot's land with the smallest X and Z, and the other.
@@ -213,9 +405,24 @@ pub struct Face {
     pub corners: [Vec3; 3],
     /// Which way the land faces at each corner, as if it were smooth.
     pub normals: [Vec3; 3],
-    /// Metres from each corner to the edge of the nearest road.
-    pub off_road: [f32; 3],
+    pub looks: [Look; 3],
 }
+
+/// What decides the colour of the ground at a place.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Metres to the edge of the nearest road.
+    pub off_road: f32,
+    pub height: f32,
+    /// Metres to the depot's land, which is bare all around.
+    pub depot: f32,
+    pub mix: Blend,
+    pub field: Option<Field>,
+}
+
+/// A corner of the water on a tile, and how deep it is there. Not above 0
+/// where there is ground.
+pub type Shallow = (Vec3, f32);
 
 /// A piece of road, across from -Z to +Z at both ends: edge, middle, edge.
 pub struct Strip {
@@ -248,7 +455,7 @@ pub fn tile_at(along: f64, z: f32) -> IVec2 {
     IVec2::new(i, (z / TILE).floor() as i32)
 }
 
-fn mix(a: f32, b: f32, t: f32) -> f32 {
+fn mix_of(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
@@ -261,21 +468,21 @@ impl World {
     }
 
     /// From 0 up to 1, for this map.
-    fn r(&self, a: i32, b: i32, salt: u32) -> f32 {
+    pub(crate) fn r(&self, a: i32, b: i32, salt: u32) -> f32 {
         random(a, b, salt ^ self.seed.wrapping_mul(0x9e37_79b9))
     }
 
     /// Smooth hills between -1 and 1, like [`crate::course::noise`], but
     /// precise at any distance.
-    fn noise(&self, along: f64, z: f32, size: f32, salt: u32) -> f32 {
+    pub(crate) fn noise(&self, along: f64, z: f32, size: f32, salt: u32) -> f32 {
         let (x, z) = (along / f64::from(size), z / size);
         let (cx, cz) = (x.floor(), z.floor());
         let ease = |t: f32| t * t * (3.0 - 2.0 * t);
         let (tx, tz) = (ease((x - cx) as f32), ease(z - cz));
         let at = |i: i32, j: i32| self.r(cx as i32 + i, cz as i32 + j, salt) * 2.0 - 1.0;
-        let near = mix(at(0, 0), at(1, 0), tx);
-        let far = mix(at(0, 1), at(1, 1), tx);
-        mix(near, far, tz)
+        let near = mix_of(at(0, 0), at(1, 0), tx);
+        let far = mix_of(at(0, 1), at(1, 1), tx);
+        mix_of(near, far, tz)
     }
 
     /// One in every four sections has a depot, and never two in a row. The
@@ -322,8 +529,11 @@ impl World {
             }
         }
         let r = |salt| self.r(k, side as i32, salt);
+        // Only close roads fit between the highway and the sea.
+        let shore = side == self.sea_side() && self.mix(section_start(k)).shore() > 0.0;
         match r(3) {
             _ if k == 0 => None,
+            p if p >= 0.68 && shore => None,
             p if p < 0.36 => None,
             p if p < 0.68 => Some((side * (32.0 + 14.0 * r(4)), false)),
             _ => Some((side * (85.0 + 90.0 * r(4)), true)),
@@ -331,6 +541,11 @@ impl World {
     }
 
     fn yard_side(&self, k: i32) -> f32 {
+        // Away from the sea.
+        let along = section_start(k) + f64::from(SECTION) / 2.0;
+        if self.mix(along).shore() > 0.0 {
+            return -self.sea_side();
+        }
         if self.r(k, 0, 5) < 0.5 { -1.0 } else { 1.0 }
     }
 
@@ -365,7 +580,8 @@ impl World {
                 16.0 * t2 * (1.0 - t).powi(2)
             };
             let along = start + f64::from(t * SECTION);
-            curve + calm * 22.0 * self.noise(along, 0.0, 170.0, 6)
+            let winding = self.mix(along).blend(Biome::winding);
+            curve + calm * winding * self.noise(along, 0.0, 170.0, 6)
         };
         let cells = (SECTION / CELL) as usize;
         let mut roads: Vec<Road> = Vec::new();
@@ -398,12 +614,15 @@ impl World {
             add(RoadKind::Highway, 0.0, 1.0, &|_| 0.0);
         }
         let yard = self.yard_side(k);
+        let sea = self.sea_side();
+        let shore = [0.0, 0.5, 1.0].map(|t| self.mix(start + t * f64::from(SECTION)));
+        let shore = shore.iter().any(|m| m.shore() > 0.0);
         if has_depot {
             let (enter, leave) = (DEPOT_FROM - 8.0, DEPOT_TO + 8.0);
             add(RoadKind::Loop, 16.0 / SECTION, 1.0 - 16.0 / SECTION, &|t| {
                 let x = t * SECTION;
                 let out = smoothstep(16.0, enter, x) * smoothstep(SECTION - 16.0, leave, x);
-                yard * mix(2.0, LOOP, out)
+                yard * mix_of(2.0, LOOP, out)
             });
         }
         for side in [-1.0f32, 1.0] {
@@ -430,7 +649,7 @@ impl World {
                 (Some((a, x)), Some((b, y))) => {
                     let size = if x || y { 22.0 } else { 4.0 };
                     add(kind(x || y), 0.0, 1.0, &|t| {
-                        mix(a, b, smoothstep(0.1, 0.9, t)) + push(t) + sway(size, 0.0, 1.0, t)
+                        mix_of(a, b, smoothstep(0.1, 0.9, t)) + push(t) + sway(size, 0.0, 1.0, t)
                     });
                 }
                 (Some((a, dirt)), None) => {
@@ -438,7 +657,7 @@ impl World {
                     let size = if dirt { 16.0 } else { 3.0 };
                     add(kind(dirt), 0.0, end, &|t| {
                         let out = a + push(t) + sway(size, 0.0, end, t);
-                        mix(out, edge(t), smoothstep(0.05, end, t))
+                        mix_of(out, edge(t), smoothstep(0.05, end, t))
                     });
                 }
                 (None, Some((b, dirt))) => {
@@ -446,10 +665,10 @@ impl World {
                     let size = if dirt { 16.0 } else { 3.0 };
                     add(kind(dirt), start, 1.0, &|t| {
                         let out = b + push(t) + sway(size, start, 1.0, t);
-                        mix(edge(t), out, smoothstep(start, 0.95, t))
+                        mix_of(edge(t), out, smoothstep(start, 0.95, t))
                     });
                 }
-                (None, None) if k != 0 && r(3) < 0.7 => {
+                (None, None) if k != 0 && r(3) < 0.7 && !(side == sea && shore) => {
                     let (from, to) = (0.06 + 0.1 * r(4), 0.84 + 0.1 * r(5));
                     let peak = 50.0 + 95.0 * r(6);
                     add(RoadKind::Dirt, from, to, &|t| {
@@ -468,9 +687,11 @@ impl World {
             props: Vec::new(),
             jumps: Vec::new(),
             strays: Vec::new(),
+            loose: Vec::new(),
             depot: has_depot.then_some((z0, yard > 0.0)),
         };
         self.furnish(&mut section);
+        section.loose = self.put_loose(&section);
         section
     }
 
@@ -494,7 +715,7 @@ impl World {
             if !side || long < 300.0 || r(i) > 0.75 {
                 continue;
             }
-            let x = road.start() + long * mix(0.35, 0.65, r(i + 1));
+            let x = road.start() + long * mix_of(0.35, 0.65, r(i + 1));
             let (z, slope) = road.at(x);
             let back = if r(i + 2) < 0.5 { -1.0 } else { 1.0 };
             section.jumps.push(Jump {
@@ -521,7 +742,7 @@ impl World {
             }
         } else if section.depot.is_none() && r(60) < 0.8 {
             let road = &section.roads[(r(61) * section.roads.len() as f32) as usize];
-            let x = mix(road.start(), road.end(), 0.25 + 0.5 * r(62));
+            let x = mix_of(road.start(), road.end(), 0.25 + 0.5 * r(62));
             let side = if r(63) < 0.5 { -1.0 } else { 1.0 };
             let at = beside(road, x, side * (road.kind.half_width() + 3.0));
             if free(at, 1.5, section) {
@@ -569,11 +790,12 @@ impl World {
                 });
             }
         }
+        self.landmarks(section, &mut props);
         for prop in props {
-            let room = if prop.kind == PropKind::Billboard {
-                5.0
-            } else {
-                1.5
+            let room = match prop.kind {
+                PropKind::Pole | PropKind::Sign { .. } => 1.5,
+                PropKind::Billboard => 5.0,
+                kind => kind.radius() + 1.5,
             };
             let clear = section
                 .strays
@@ -582,9 +804,146 @@ impl World {
                 && section
                     .props
                     .iter()
-                    .all(|p| p.at.distance(prop.at) > room + 2.0);
+                    .all(|p| p.at.distance(prop.at) > room + p.kind.radius());
             if clear && free(prop.at, room, section) {
                 section.props.push(prop);
+            }
+        }
+    }
+
+    /// Things to drive through: a few groups in every section.
+    fn put_loose(&self, section: &Section) -> Vec<Loose> {
+        let mut out: Vec<Loose> = Vec::new();
+        // The start is for finding a car, and at a depot nobody wants noise.
+        if section.k == 0 || section.depot.is_some() {
+            return out;
+        }
+        let start = section_start(section.k);
+        for group in 0..4 {
+            let r = |salt: u32| self.r(section.k, group, 500 + salt);
+            let middle = SECTION * (group as f32 + 0.25 + 0.5 * r(0)) / 4.0;
+            let mix = self.mix(start + f64::from(middle));
+            let biome = if r(1) < mix.t { mix.to } else { mix.from };
+            let (kind, row, count, gap) = LooseKind::groups(biome)[(r(2) * 4.0) as usize % 4];
+            let road = &section.roads[(r(3) * section.roads.len() as f32) as usize];
+            let (side, half) = (if r(4) < 0.5 { -1.0 } else { 1.0 }, road.kind.half_width());
+            // The lane that a line of them stands in.
+            let lane = side * half * 0.45;
+            for i in 0..count {
+                let r = |salt: u32| self.r(section.k, group * 32 + i, 510 + salt);
+                let n = i as f32 - (count - 1) as f32 / 2.0;
+                let (ahead, across, turn) = match row {
+                    Row::Edge => (n * gap, side * (half + 1.7), 0.0),
+                    Row::Across => (n * 0.2, n * gap, PI / 2.0 + (r(0) - 0.5) * 0.3),
+                    Row::Lane => (n * gap, lane + (r(0) - 0.5) * 2.0, r(1) * TAU),
+                    Row::Pile => (
+                        (i / 3) as f32 * gap,
+                        lane + ((i % 3) as f32 - 1.0) * gap,
+                        (r(1) - 0.5) * 0.6,
+                    ),
+                };
+                let x = middle + ahead;
+                if x < road.start().max(8.0) || x > road.end().min(SECTION - 8.0) {
+                    continue;
+                }
+                let (z, slope) = road.at(x);
+                let at = Vec2::new(x, z) + Vec2::new(-slope, 1.0).normalize() * across;
+                // Beside one road may be on another.
+                let clear = (row != Row::Edge || section.off_road(at.x, at.y) > 0.6)
+                    && section.strays.iter().all(|s| s.at.distance(at) > 5.0)
+                    && section.jumps.iter().all(|j| j.at.distance(at) > 14.0)
+                    && section
+                        .props
+                        .iter()
+                        .all(|p| p.at.distance(at) > p.kind.radius() + kind.radius() + 0.3);
+                if clear {
+                    let yaw = -slope.atan() + turn;
+                    out.push(Loose { kind, at, yaw });
+                }
+            }
+        }
+        out
+    }
+
+    /// The things to drive through on a tile, from the tile's corner.
+    pub fn loose(&self, tile: IVec2) -> Vec<(LooseKind, Transform)> {
+        let start = f64::from(tile.x) * f64::from(TILE);
+        let (k, x0) = split(start);
+        let section = self.section(k);
+        let corner = Vec2::new(x0, tile.y as f32 * TILE);
+        let land = Rect::from_corners(corner, corner + TILE);
+        let on = section.loose.iter().filter(|l| within(land, l.at));
+        on.map(|l| {
+            let at = l.at - corner;
+            let up = self.height(section_start(k) + f64::from(l.at.x), l.at.y);
+            let turn = Quat::from_rotation_y(l.yaw);
+            let at = Transform::from_xyz(at.x, up, at.y).with_rotation(turn);
+            (l.kind, at)
+        })
+        .collect()
+    }
+
+    /// Buildings and other things that belong to the biome.
+    fn landmarks(&self, section: &Section, props: &mut Vec<Prop>) {
+        use PropKind::*;
+        let start = section_start(section.k);
+        for (i, (kind, home, chance, near, far)) in LANDMARKS.into_iter().enumerate() {
+            let r = |salt: u32| self.r(section.k, i as i32, 400 + salt);
+            let mut left = (chance + r(0)) as i32;
+            for n in (0..10).map(|n| 10 + n * 4) {
+                if left == 0 {
+                    break;
+                }
+                let x = 24.0 + r(n) * (SECTION - 48.0);
+                let along = start + f64::from(x);
+                let mix = self.mix(along);
+                if mix.share(home) < 0.6 {
+                    continue;
+                }
+                let sea = self.sea_side();
+                let side = match kind {
+                    Boat | Lighthouse => sea,
+                    _ if home == Biome::Coast => -sea,
+                    _ if r(n + 1) < 0.5 => -1.0,
+                    _ => 1.0,
+                };
+                let z = section.middle(x) + side * mix_of(near, far, r(n + 2));
+                let spot = self.spot_in(section, along, x, z);
+                let radius = kind.radius();
+                let step = radius * 0.7;
+                let up = |a: f32, b: f32| {
+                    self.spot_in(section, along + f64::from(a), x + a, z + b)
+                        .height
+                };
+                let around = [up(-step, 0.0), up(step, 0.0), up(0.0, -step), up(0.0, step)];
+                let low = around.into_iter().fold(spot.height, f32::min);
+                let high = around.into_iter().fold(spot.height, f32::max);
+                let good = match kind {
+                    Boat => high < WATER - 2.0,
+                    // Their feet reach this far into the ground.
+                    Turbine | Lookout => high - low < 1.6,
+                    _ => high - low < 0.9,
+                };
+                let dry = kind == Boat || mix.sea() == 0.0 || low > WATER + 1.0;
+                let others = props.iter().filter(|p| p.kind.radius() > 2.0);
+                let crowded = others
+                    .into_iter()
+                    .any(|p| p.at.distance(Vec2::new(x, z)) < p.kind.radius() + radius + 4.0);
+                if !good || !dry || crowded || spot.off_road < radius + 2.0 {
+                    continue;
+                }
+                left -= 1;
+                props.push(Prop {
+                    kind,
+                    at: Vec2::new(x, z),
+                    // Fronts face the road, turbines the wind.
+                    yaw: match kind {
+                        Turbine => 0.6,
+                        Boat | Lookout => r(n + 3) * TAU,
+                        _ if side > 0.0 => 0.0,
+                        _ => PI,
+                    },
+                });
             }
         }
     }
@@ -606,6 +965,10 @@ impl World {
 
     /// The gentle hills that roads lie on. Level at a depot.
     fn low(&self, section: &Section, along: f64, x: f32, z: f32) -> f32 {
+        self.low_in(self.mix(along), section, along, x, z)
+    }
+
+    fn low_in(&self, mix: Blend, section: &Section, along: f64, x: f32, z: f32) -> f32 {
         let land = section.depot_land();
         let level = land.map_or(1.0, |land| {
             smoothstep(0.0, LEVEL, distance(land, Vec2::new(x, z)))
@@ -613,8 +976,33 @@ impl World {
         if level == 0.0 {
             return 0.0;
         }
-        let hills = 13.0 * self.noise(along, z, 520.0, 11) + 4.0 * self.noise(along, z, 190.0, 12);
+        let mut hills =
+            13.0 * self.noise(along, z, 520.0, 11) + 4.0 * self.noise(along, z, 190.0, 12);
+        // By the sea they are low before there is any water.
+        let shore = mix.shore();
+        let inland = if mix.from == Biome::Coast {
+            mix.to
+        } else {
+            mix.from
+        };
+        hills *= if shore > 0.0 {
+            mix_of(inland.hills(), Biome::Coast.hills(), shore)
+        } else {
+            mix.blend(Biome::hills)
+        };
+        let mountain = mix.share(Biome::Mountain) * (1.0 - shore);
+        if mountain > 0.0 {
+            // Side roads climb the slope that the highway runs along.
+            let u = z - section.middle(x);
+            let up = u.signum() * (u.abs() - 34.0).clamp(0.0, 320.0);
+            hills += mountain * 0.09 * self.uphill(along) * up;
+        }
         hills * level
+    }
+
+    /// In the mountains, which side of the highway is uphill, from -1 to 1.
+    fn uphill(&self, along: f64) -> f32 {
+        (self.noise(along, 0.0, 900.0, 19) * 3.5).clamp(-1.0, 1.0)
     }
 
     /// What is at a place. The ground is made of flat triangles, so it can be
@@ -626,6 +1014,10 @@ impl World {
     }
 
     fn spot_in(&self, section: &Section, along: f64, x: f32, z: f32) -> Spot {
+        self.spot_of(self.mix(along), section, along, x, z)
+    }
+
+    fn spot_of(&self, mix: Blend, section: &Section, along: f64, x: f32, z: f32) -> Spot {
         let off_road = section.off_road(x, z);
         let mut clear = off_road;
         if let (Some(land), Some((middle, right))) = (section.depot_land(), section.depot) {
@@ -643,25 +1035,202 @@ impl World {
             }
             clear = clear.min(distance(land, at));
         }
-        let mut height = self.low(section, along, x, z);
+        let mut height = self.low_in(mix, section, along, x, z);
+        let mut rim = 90.0 * smoothstep(RIM, RIM + 260.0, (z - MIDDLE).abs()).powi(2);
         // Beside the roads it gets rough.
-        let rough = smoothstep(4.5, 52.0, clear);
-        if rough > 0.0 {
-            let dunes = 2.2 * self.noise(along, z, 74.0, 13) + 0.7 * self.noise(along, z, 23.0, 14);
-            let big = self.noise(along, z, 240.0, 15);
-            let mesas = 27.0 * smoothstep(0.28, 0.4, big) + 9.0 * smoothstep(0.5, 0.58, big);
-            // Some stretches are canyons.
-            let canyon = smoothstep(0.0, 0.35, self.noise(along, 0.0, 1700.0, 16));
-            let steps = if canyon > 0.0 {
-                let n = self.noise(along, z, 160.0, 17) + 0.3 * self.noise(along, z, 57.0, 18);
-                15.0 * smoothstep(-0.4, -0.26, n) + 14.0 * smoothstep(0.02, 0.14, n)
-            } else {
-                0.0
-            };
-            height += rough * (dunes + 1.5 + mesas + canyon * steps);
+        if clear > 4.5 {
+            let u = z - section.middle(x);
+            for biome in [mix.from, mix.to] {
+                let share = if mix.from == mix.to {
+                    0.5
+                } else {
+                    mix.share(biome)
+                };
+                if share == 0.0 {
+                    continue;
+                }
+                let mut rough = self.rough(biome, along, z, u);
+                if rough < 0.0 && biome != Biome::Coast {
+                    // No holes for the sea to run into.
+                    rough *= 1.0 - mix.shore();
+                }
+                height += share * smoothstep(4.5, biome.room(), clear) * rough;
+            }
+            let sea = mix.sea();
+            if sea > 0.0 {
+                let out = u * self.sea_side() + 16.0 * self.noise(along, z, 140.0, 20);
+                let open = sea * smoothstep(8.0, 70.0, out);
+                height = mix_of(height, SEA_BED, open * smoothstep(4.5, 20.0, clear));
+                rim *= 1.0 - open;
+            }
         }
-        height += 90.0 * smoothstep(RIM, RIM + 260.0, (z - MIDDLE).abs()).powi(2);
+        height += rim;
         Spot { height, off_road }
+    }
+
+    /// How a biome's ground rises and falls away from the roads. `u` is how
+    /// far the place is from the middle of the highway.
+    fn rough(&self, biome: Biome, along: f64, z: f32, u: f32) -> f32 {
+        let noise = |size, salt| self.noise(along, z, size, salt);
+        match biome {
+            Biome::Desert => {
+                let dunes = 2.2 * noise(74.0, 13) + 0.7 * noise(23.0, 14);
+                let big = noise(240.0, 15);
+                let mesas = 27.0 * smoothstep(0.28, 0.4, big) + 9.0 * smoothstep(0.5, 0.58, big);
+                // Some stretches are canyons.
+                let canyon = smoothstep(0.0, 0.35, self.noise(along, 0.0, 1700.0, 16));
+                let steps = if canyon > 0.0 {
+                    let n = noise(160.0, 17) + 0.3 * noise(57.0, 18);
+                    15.0 * smoothstep(-0.4, -0.26, n) + 14.0 * smoothstep(0.02, 0.14, n)
+                } else {
+                    0.0
+                };
+                dunes + 1.5 + mesas + canyon * steps
+            }
+            Biome::Farm => 11.0 * (noise(210.0, 21) + 0.35) + 1.5 * noise(70.0, 22),
+            Biome::Mountain => {
+                let slope = (u * self.uphill(along) * 0.3).clamp(-30.0, 80.0);
+                let peaks = 34.0 * smoothstep(0.2, 0.6, noise(230.0, 23));
+                slope + peaks + 13.0 * noise(90.0, 24) + 3.0
+            }
+            Biome::Coast => {
+                let inland = -u * self.sea_side() - 16.0 * noise(140.0, 20);
+                let cliffs = 30.0 * smoothstep(50.0, 120.0, inland);
+                cliffs * (1.0 + 0.5 * noise(120.0, 25)) + 1.2 * noise(40.0, 26)
+            }
+        }
+    }
+
+    /// Where there is sea along the road: the direction to it across the
+    /// highway, or 0. Only the ground says how deep it is.
+    pub fn sea(&self, along: f64) -> f32 {
+        if self.mix(along).sea() > 0.0 {
+            self.sea_side()
+        } else {
+            0.0
+        }
+    }
+
+    /// The field at a place, and whether the place is on the lane beside it.
+    fn field(&self, along: f64, z: f32) -> Option<(Field, bool)> {
+        let (i, j) = ((along / f64::from(FIELD.x)).floor(), (z / FIELD.y).floor());
+        let corner = (i * f64::from(FIELD.x), j * FIELD.y);
+        let middle = (
+            corner.0 + f64::from(FIELD.x) / 2.0,
+            corner.1 + FIELD.y / 2.0,
+        );
+        // Whole fields come and go, never half of one.
+        let mix = self.mix(middle.0);
+        if mix.share(Biome::Farm) == 0.0 {
+            return None;
+        }
+        if self.patchy(mix, middle.0, middle.1).most() != Biome::Farm {
+            return None;
+        }
+        let kind = match (self.r(i as i32, j as i32, 76) * 9.0) as i32 {
+            0 | 1 => Field::Wheat,
+            2..=4 => Field::Corn,
+            5 => Field::Sunflowers,
+            6 => Field::Ploughed,
+            _ => Field::Pasture,
+        };
+        let lane = along - corner.0 < f64::from(PATCH) || z - corner.1 < PATCH;
+        Some((kind, lane))
+    }
+
+    /// What stands in the square of crops at a place.
+    fn crop(&self, section: &Section, along: f64, x: f32, z: f32) -> Option<Field> {
+        let (field, lane) = self.field(along, z)?;
+        let at = Vec2::new(x, z);
+        let half = PATCH * 0.7;
+        let clear = !lane
+            && field.tall() > 0.0
+            && section.off_road(x, z) > 4.0 + half
+            && section
+                .depot_land()
+                .is_none_or(|land| distance(land, at) > 2.0 + half)
+            && section
+                .props
+                .iter()
+                .all(|p| p.at.distance(at) > p.kind.radius() + 2.0 + half)
+            && section
+                .strays
+                .iter()
+                .all(|s| s.at.distance(at) > 4.0 + half)
+            && (z - MIDDLE).abs() < RIM;
+        if !clear {
+            return None;
+        }
+        // Nobody ploughs a bank.
+        let up = |a: f32, b: f32| {
+            self.spot_in(section, along + f64::from(a), x + a, z + b)
+                .height
+        };
+        let rise = |a: f32, b: f32| (up(a, b) - up(-a, -b)).abs() / PATCH;
+        let half = PATCH / 2.0;
+        (rise(half, 0.0) < STEEPEST_FIELD && rise(0.0, half) < STEEPEST_FIELD).then_some(field)
+    }
+
+    /// The crops on a tile, from the tile's corner.
+    pub fn crops(&self, tile: IVec2) -> Vec<(Field, Transform)> {
+        let start = f64::from(tile.x) * f64::from(TILE);
+        let farm = |x: f32| self.mix(start + f64::from(x)).share(Biome::Farm) > 0.0;
+        // As far as a field can reach that has its middle in the farmland.
+        if !farm(-FIELD.x) && !farm(TILE + FIELD.x) {
+            return Vec::new();
+        }
+        let (k, x0) = split(start);
+        let section = self.section(k);
+        let z0 = tile.y as f32 * TILE;
+        let n = (TILE / PATCH) as i32;
+        let mut out = Vec::new();
+        for (i, j) in (0..n).flat_map(|j| (0..n).map(move |i| (i, j))) {
+            let [dx, dz] = [i, j].map(|v| (v as f32 + 0.5) * PATCH);
+            let along = start + f64::from(dx);
+            let Some(field) = self.crop(&section, along, x0 + dx, z0 + dz) else {
+                continue;
+            };
+            let up = |a: f32, b: f32| {
+                self.spot_in(&section, along + f64::from(a), x0 + dx + a, z0 + dz + b)
+                    .height
+            };
+            let step = PATCH / 2.0 - 0.01;
+            let [w, e, n, s] = [up(-step, 0.0), up(step, 0.0), up(0.0, -step), up(0.0, step)];
+            let normal = Vec3::new(w - e, PATCH, n - s).normalize();
+            let half_turns = (self.r(tile.x * 16 + i, tile.y * 16 + j, 77) * 2.0) as i32 as f32;
+            let at = Transform::from_xyz(dx, (w + e + n + s) / 4.0, dz).with_rotation(
+                Quat::from_rotation_arc(Vec3::Y, normal) * Quat::from_rotation_y(half_turns * PI),
+            );
+            out.push((field, at));
+        }
+        out
+    }
+
+    /// Whether crops hide one point from the other. Both are near `origin`.
+    pub fn is_screened(&self, from: Vec3, to: Vec3, origin: &Origin) -> bool {
+        if self.mix(origin.along(to.x)).share(Biome::Farm) == 0.0 {
+            return false;
+        }
+        const STEP: f32 = 1.5;
+        let way = to - from;
+        let steps = (way.length() / STEP) as i32;
+        let mut hidden = 0.0;
+        // From the one who hides: crops are most often close to them.
+        for i in 0..steps {
+            let at = to - way * ((i as f32 + 0.5) / steps as f32);
+            let along = origin.along(at.x);
+            let (k, x) = split(along);
+            let section = self.section(k);
+            if let Some(field) = self.crop(&section, along, x, at.z)
+                && at.y < self.spot_in(&section, along, x, at.z).height + field.tall()
+            {
+                hidden += STEP;
+                if hidden > 4.0 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn height(&self, along: f64, z: f32) -> f32 {
@@ -719,6 +1288,7 @@ impl World {
         let next = self.section(k + 1);
         let mut corners = Vec::with_capacity((n + 1) * (n + 1));
         let mut heights = Vec::with_capacity((n + 1) * (n + 1));
+        let mut looks = Vec::with_capacity((n + 1) * (n + 1));
         for j in 0..=n {
             for i in 0..=n {
                 let (dx, dz) = (i as f32 * step, j as f32 * step);
@@ -729,13 +1299,25 @@ impl World {
                 } else {
                     (&next, 0.0)
                 };
-                let mut spot = self.spot_in(section, along, x, z0 + dz);
+                let mix = self.mix(along);
+                let mut spot = self.spot_of(mix, section, along, x, z0 + dz);
                 heights.push(spot.height);
+                let field = self.field(along, z0 + dz);
+                looks.push(Look {
+                    off_road: spot.off_road,
+                    height: spot.height,
+                    depot: section
+                        .depot_land()
+                        .map_or(f32::MAX, |land| distance(land, Vec2::new(x, z0 + dz))),
+                    mix: self.patchy(mix, along, z0 + dz),
+                    // Lanes are too narrow for big triangles.
+                    field: field.filter(|f| !f.1 || coarse > 1).map(|f| f.0),
+                });
                 if coarse > 1 && spot.off_road < step {
                     // Big triangles must not stick out through the road.
                     spot.height -= 0.12 * step;
                 }
-                corners.push((Vec3::new(dx, spot.height, dz), spot.off_road));
+                corners.push(Vec3::new(dx, spot.height, dz));
             }
         }
         // From the heights on both sides, some of which are on other tiles.
@@ -772,10 +1354,44 @@ impl World {
                     [[a, b, d], [b, c, d]]
                 };
                 out.extend(faces.map(|f| Face {
-                    corners: f.map(|c| corners[c].0),
+                    corners: f.map(|c| corners[c]),
                     normals: f.map(|c| normals[c]),
-                    off_road: f.map(|c| corners[c].1),
+                    looks: f.map(|c| looks[c]),
                 }));
+            }
+        }
+        out
+    }
+
+    /// The sea on a tile, from the tile's corner, as triangles.
+    pub fn water(&self, tile: IVec2) -> Vec<[Shallow; 3]> {
+        const STEP: f32 = 8.0;
+        let start = f64::from(tile.x) * f64::from(TILE);
+        let sea = |x: f32| self.sea(start + f64::from(x));
+        let side = [0.0, TILE / 2.0, TILE].map(sea).iter().sum::<f32>();
+        let (k, x0) = split(start);
+        let section = self.section(k);
+        let z0 = tile.y as f32 * TILE;
+        // Not on the other side of the highway, where a low place stays dry.
+        let far = [0.0, TILE].map(|z| (z0 + z - section.middle(x0)) * side);
+        if side == 0.0 || far[0].max(far[1]) < 0.0 {
+            return Vec::new();
+        }
+        let n = (TILE / STEP) as usize;
+        let mut corners: Vec<Shallow> = Vec::with_capacity((n + 1) * (n + 1));
+        for (i, j) in (0..=n).flat_map(|j| (0..=n).map(move |i| (i, j))) {
+            let [dx, dz] = [i, j].map(|v| v as f32 * STEP);
+            let deep = WATER - self.height(start + f64::from(dx), z0 + dz);
+            corners.push((Vec3::new(dx, WATER, dz), deep));
+        }
+        let mut out = Vec::new();
+        for (i, j) in (0..n).flat_map(|j| (0..n).map(move |i| (i, j))) {
+            let [a, b, c, d] =
+                [(0, 0), (0, 1), (1, 1), (1, 0)].map(|(p, q)| (j + q) * (n + 1) + i + p);
+            for f in [[a, b, c], [a, c, d]] {
+                if f.iter().any(|c| corners[*c].1 > -0.5) {
+                    out.push(f.map(|c| corners[c]));
+                }
             }
         }
         out
@@ -840,19 +1456,38 @@ impl World {
         let (k, x0) = split(start);
         let section = self.section(k);
         let z0 = tile.y as f32 * TILE;
-        (0..64)
+        let most = |of: &dyn Fn(Biome) -> i32| {
+            let ends = [0.0, TILE].map(|x| self.mix(start + f64::from(x)));
+            let all = ends.iter().flat_map(|m| [of(m.from), of(m.to)]);
+            all.max().unwrap_or_default()
+        };
+        (0..most(&Biome::plants))
             .filter_map(|i| {
-                let r = |salt: u32| self.r(tile.x * 97 + i, tile.y, 300 + salt);
+                let r = |salt: u32| self.r(tile.x * 199 + i, tile.y, 300 + salt);
                 let (dx, dz) = (r(0) * TILE, r(1) * TILE);
                 let at = Vec2::new(x0 + dx, z0 + dz);
                 let along = start + f64::from(dx);
-                let clear = section.off_road(at.x, at.y) > 5.0
+                let mix = self.mix_at(along, at.y);
+                let biome = if r(5) < mix.t { mix.to } else { mix.from };
+                if i >= biome.plants() {
+                    return None;
+                }
+                let plant = Plant::of(biome, r(2))?;
+                let room = if plant.is_tree() { 6.0 } else { 5.0 };
+                let clear = section.off_road(at.x, at.y) > room
                     && section
                         .depot_land()
                         .is_none_or(|land| distance(land, at) > 2.0)
-                    && section.props.iter().all(|p| p.at.distance(at) > 4.0)
+                    && section
+                        .props
+                        .iter()
+                        .all(|p| p.at.distance(at) > p.kind.radius() + 3.5)
                     && section.strays.iter().all(|s| s.at.distance(at) > 7.0)
-                    && (at.y - MIDDLE).abs() < RIM + 40.0;
+                    && (at.y - MIDDLE).abs() < RIM + 40.0
+                    // Fields are kept clear, but not the lanes between them.
+                    && self
+                        .field(along, at.y)
+                        .is_none_or(|(f, lane)| lane || f == Field::Pasture);
                 if !clear {
                     return None;
                 }
@@ -861,20 +1496,64 @@ impl World {
                         .height
                 };
                 let up = height(0.0, 0.0);
-                let steep = Vec2::new(height(1.5, 0.0) - up, height(0.0, 1.5) - up).length() / 1.5;
-                let plant = match r(2) {
-                    p if p < 0.05 => Plant::Pine,
-                    p if p < 0.36 => Plant::Rock,
-                    _ => Plant::Bush,
-                };
-                if steep > if plant == Plant::Rock { 0.9 } else { 0.5 } {
+                if up < WATER + 0.7 && self.sea(along) != 0.0 {
                     return None;
                 }
-                let bigger = if plant == Plant::Rock { 0.9 } else { 0.45 };
+                let steep = Vec2::new(height(1.5, 0.0) - up, height(0.0, 1.5) - up).length() / 1.5;
+                let most = match plant {
+                    Plant::Rock => 0.9,
+                    Plant::Pine if biome == Biome::Mountain => 0.8,
+                    _ => 0.5,
+                };
+                if steep > most {
+                    return None;
+                }
+                let bigger = match plant {
+                    Plant::Rock => 0.9,
+                    Plant::Pine if biome == Biome::Mountain => 0.8,
+                    _ => 0.45,
+                };
                 let at = Transform::from_xyz(dx, up - 0.15, dz)
                     .with_rotation(Quat::from_rotation_y(r(3) * TAU))
                     .with_scale(Vec3::splat(0.8 + r(4) * bigger));
                 Some((plant, at))
+            })
+            .collect()
+    }
+
+    /// Tufts of grass on a tile, from the tile's corner. Only to look at.
+    pub fn grass(&self, tile: IVec2) -> Vec<(Blend, Transform)> {
+        let start = f64::from(tile.x) * f64::from(TILE);
+        let (k, x0) = split(start);
+        let section = self.section(k);
+        let z0 = tile.y as f32 * TILE;
+        let ends = [0.0, TILE].map(|x| self.mix(start + f64::from(x)));
+        let most = ends.iter().flat_map(|m| [m.from.grass(), m.to.grass()]);
+        (0..most.max().unwrap_or_default())
+            .filter_map(|i| {
+                let r = |salt: u32| self.r(tile.x * 199 + i, tile.y, 320 + salt);
+                let (dx, dz) = (r(0) * TILE, r(1) * TILE);
+                let (x, z) = (x0 + dx, z0 + dz);
+                let along = start + f64::from(dx);
+                let mix = self.mix_at(along, z);
+                if i as f32 >= mix.blend(|b| b.grass() as f32) {
+                    return None;
+                }
+                let bare = self
+                    .field(along, z)
+                    .is_some_and(|(f, lane)| !lane && f != Field::Pasture);
+                let in_depot = section
+                    .depot_land()
+                    .is_some_and(|land| distance(land, Vec2::new(x, z)) < 1.0);
+                let spot = self.spot_in(&section, along, x, z);
+                let wet = spot.height < WATER + 1.5 && self.sea(along) != 0.0;
+                if bare || in_depot || wet || spot.off_road < 1.2 {
+                    return None;
+                }
+                let at = Transform::from_xyz(dx, spot.height - 0.05, dz)
+                    .with_rotation(Quat::from_rotation_y(r(2) * TAU))
+                    .with_scale(Vec3::splat(0.8 + 0.8 * r(3)));
+                Some((mix, at))
             })
             .collect()
     }
@@ -921,7 +1600,10 @@ impl World {
             .filter(|p| within(land, p.at))
             .map(|p| {
                 let at = p.at - corner;
-                let up = self.height(section_start(k) + f64::from(p.at.x), p.at.y);
+                let mut up = self.height(section_start(k) + f64::from(p.at.x), p.at.y);
+                if p.kind == PropKind::Boat {
+                    up = WATER;
+                }
                 let at =
                     Transform::from_xyz(at.x, up, at.y).with_rotation(Quat::from_rotation_y(p.yaw));
                 (p.kind, at)
@@ -1114,6 +1796,118 @@ mod tests {
             world.plants(IVec2::new(100 + i, 16));
         }
         println!("{:?} for a fine tile", start.elapsed() / 50);
+    }
+
+    /// No road is ever flooded, and there is a real sea beside the coast road.
+    #[test]
+    fn the_sea_stays_off_the_roads() {
+        let (mut wet, mut coast) = (0, 0);
+        for seed in SEEDS {
+            let world = World::new(seed);
+            for k in -60..60 {
+                let section = world.section(k);
+                for i in 0..SECTION as i32 / 16 {
+                    let x = i as f32 * 16.0;
+                    let along = section_start(k) + f64::from(x);
+                    let sea = world.sea(along);
+                    if sea == 0.0 {
+                        continue;
+                    }
+                    for road in &section.roads {
+                        if (road.start()..=road.end()).contains(&x) {
+                            let up = world.height(along, road.at(x).0);
+                            assert!(up > WATER + 1.0, "{up} on a road {seed} {k} {x}");
+                        }
+                    }
+                    if world.mix(along).share(Biome::Coast) == 1.0 {
+                        coast += 1;
+                        let out = world.height(along, section.middle(x) + sea * 160.0);
+                        wet += i32::from(out < WATER - 2.0);
+                    }
+                }
+                // Nowhere does the water end in the middle of nothing.
+                for i in 0..6 {
+                    for j in 8..24 {
+                        let tile = IVec2::new(k * 6 + i, j);
+                        for corner in world.water(tile).into_iter().flatten() {
+                            let start = f64::from(tile.x) * f64::from(TILE);
+                            let along = start + f64::from(corner.0.x);
+                            if world.mix(along).sea() < 0.02 {
+                                let mix = world.mix(along);
+                                assert!(corner.1 < 0.0, "{corner:?} at {along} {seed} {mix:?} {j}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(coast > 1000 && wet > coast * 9 / 10, "{wet} of {coast}");
+    }
+
+    #[test]
+    fn every_biome_has_its_own_things() {
+        use PropKind::*;
+        let kinds = [Barn, Silo, Turbine, Cabin, Lookout, Logs, Lighthouse, Boat];
+        let mut found = [0; 8];
+        let (mut plants, mut crops, mut grass) = ([0; 5], 0, 0);
+        let mut loose = [0; LooseKind::ALL.len()];
+        for seed in SEEDS {
+            let world = World::new(seed);
+            for k in 0..60 {
+                for prop in &world.section(k).props {
+                    if let Some(i) = kinds.iter().position(|kind| *kind == prop.kind) {
+                        found[i] += 1;
+                    }
+                }
+                for thing in &world.section(k).loose {
+                    loose[thing.kind as usize] += 1;
+                }
+                let tile = IVec2::new(k * 6, 16);
+                crops += world.crops(tile).len();
+                grass += world.grass(tile).len();
+                for (plant, _) in world.plants(tile) {
+                    plants[plant as usize] += 1;
+                }
+            }
+        }
+        println!("{found:?} {plants:?}, crops {crops}, grass {grass}");
+        assert!(found.iter().all(|n| *n > 5), "{found:?}");
+        assert!(plants.iter().all(|n| *n > 100), "{plants:?}");
+        assert!(crops > 1000 && grass > 5000);
+        println!("{loose:?}");
+        assert!(loose.iter().all(|n| *n > 30), "{loose:?}");
+    }
+
+    /// Somebody who stands in the corn cannot be seen from outside it.
+    #[test]
+    fn corn_hides_people_and_wheat_does_not() {
+        let world = World::new(7);
+        let (mut corn, mut hides, mut wheat) = (0, 0, 0);
+        for i in 0..400 {
+            let tile = IVec2::new(i, 16);
+            let start = f64::from(tile.x) * f64::from(TILE);
+            let origin = Origin((start / 1024.0) as i32);
+            for (field, at) in world.crops(tile) {
+                let along = start + f64::from(at.translation.x);
+                let z = f64::from(tile.y as f32 * TILE + at.translation.z) as f32;
+                let eye = |along: f64, z: f32| world.on_ground(along, z, &origin) + Vec3::Y * 1.6;
+                let hidden = world.is_screened(eye(along + 9.0, z), eye(along, z), &origin);
+                match field {
+                    Field::Corn => {
+                        corn += 1;
+                        hides += i32::from(hidden);
+                    }
+                    Field::Wheat if !hidden => wheat += 1,
+                    _ => {}
+                }
+            }
+        }
+        // Not always at the edge of a field, for somebody uphill.
+        println!("{hides} of {corn}");
+        assert!(
+            corn > 100 && hides > corn * 9 / 10 && wheat > 100,
+            "{wheat}"
+        );
     }
 
     /// Hours away from the start, the ground is as smooth as at the start.

@@ -318,6 +318,13 @@ pub fn drive(
     wheels.rolled = if stuck { wheels.rolled + dt } else { 0.0 };
 }
 
+/// In the sea, with the wheels this deep: slower and slower, and then the
+/// waves carry the car back to the beach. `sea` is the way to the sea along Z.
+pub fn wade(dt: f32, deep: f32, sea: f32, velocity: &mut LinearVelocity) {
+    velocity.0 *= (-1.5 * deep.min(2.0) * dt).exp();
+    velocity.0.z -= sea * 16.0 * (deep - 0.8).clamp(0.0, 1.5) * dt;
+}
+
 pub fn set_upright(
     at: &mut Position,
     turn: &mut Rotation,

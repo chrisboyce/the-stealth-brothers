@@ -71,7 +71,7 @@ fn standing(fine: bool) -> BTreeMap<(i32, i32), [Part; 2]> {
         let model = match plant {
             Plant::Pine => &pine,
             Plant::Rock => &rock,
-            Plant::Bush => &bush,
+            _ => &bush,
         };
         piece(at.translation, plant != Plant::Bush, &|p| {
             p.add(model, at);

@@ -406,13 +406,31 @@ How it works:
 - [x] Frame times measured on both Decks, at the depot and at top speed on the highway. On 2026-12-30, with `--pictures`, CDeck and ODeck, middle frame: depot 4.7 and 4.7 ms before, 5.0 and 5.1 after; highway 4.2 and 4.3 before, 4.9 and 5.1 after. 95% are under 8.5 ms at the depot and 6.5 on the highway; a 60 fps frame has 16.7
 - [ ] Chris likes it on the Deck
 
+### M5c: Biomes along the highway
+Chosen by Chris on 2026-12-31 from a browser demo: farmland, mountains and coast beside the desert, with gradual changes on the way, "not too abrupt". All eight biomes of the demo are wanted later.
+
+How it works:
+
+- `crates/sim/src/biome.rs` says what lies where along the road, from the map number and the distance alone. One biome lasts about 3.6 km, and the last 1.4 km of it turn into the next. A biome only follows one that it goes well with. A new biome needs a line in each function there, its plants and buildings in `land.rs`, and its colours in the game's `highway.rs`.
+- Hills, bends, plants, grass, ground colours, sky and haze are all mixed by the same share, so none of them changes at a line.
+- Farmland has fields, barns, silos and wind turbines. Corn and sunflowers hide people from guards; wheat is too low. Mountains have forests, log cabins and lookout towers. The coast has the sea on one side, palms, boats and lighthouses. The sea slows cars and pushes them back to the beach.
+- Things to drive through stand along the road: bales, fruit stands, scarecrows, rails, logs, boxes, cones, parasols, tumbleweeds. Crops are pressed flat (`smash.rs`). They are only for show: each Deck works them out from where the cars are, nothing is sent, and they do not slow a car.
+- This is protocol 6, so both Decks must be updated together.
+- Not in yet: depots keep their desert ground in every biome, and there is no kind of base that belongs to a biome.
+
+- [x] The land is the same for both players, roads stay out of the sea and every biome has its own things (tests)
+- [ ] Frame times on both Decks, on a drive through all of it (`--pictures DIR highway` and `biome`)
+- [ ] Holds 60 fps on both Decks (Chris)
+- [ ] Chris likes the biomes and the way they change, on the Deck
+- [ ] **[2 Decks]** Both see the same land, and the same things knocked over by either car
+
 ### M6: Variety
 Variety matters most to Chris: different layouts and contents, not the same things shuffled.
 
 - More kinds of base, checkpoints, patrols and convoys.
 - Hideouts: buildings or lots we come across now and then, to repair, buy, sell and store (Chris). Our idea: what you store turns up at the next one.
 - Large compounds with multi-story buildings "that take a bit of strategy to do quietly and time as well", and more things standing about, such as crates (Chris, 2026-12-30). Our idea: first prove one building with two floors and guards on the stairs, because guards find their way on flat ground only.
-- Then mountains, forests and weather, with terrain that gives different cover from area to area.
+- Then the other biomes of the demo, traffic and weather, with terrain that gives different cover from area to area.
 - A second seat that is more than a gun, jumping onto trucks, hacking, a train: see the design summary in Chris's Claude project.
 
 ## 10. Testing

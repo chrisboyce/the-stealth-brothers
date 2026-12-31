@@ -5,7 +5,7 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
@@ -31,6 +31,8 @@ const CAMO: i32 = 10;
 const STONE: i32 = 11;
 const ROAD: i32 = 12;
 const LEAF: i32 = 13;
+const TURF: i32 = 14;
+const WATER: i32 = 15;
 
 /// What lies in the land takes its pattern from the place, not the solid. The
 /// pattern repeats after this many metres, which must divide both a tile and
@@ -77,13 +79,17 @@ fn vertex(in: In) -> Between {
     out.stuff = i32(round(in.facing.w * 127.0));
     out.instance = in.instance;
     out.from_eye = out.world.xyz - view.world_position;
-    if out.stuff == GROUND || out.stuff == STONE || out.stuff == ROAD {
+    if is_land(out.stuff) {
         // Near zero, where numbers are precise.
         let zero = round(view.world_position / REPEAT) * REPEAT;
         out.place = vec4(out.world.xyz - zero, in.place.w);
         out.facing = out.normal;
     }
     return out;
+}
+
+fn is_land(stuff: i32) -> bool {
+    return stuff == GROUND || stuff == STONE || stuff == ROAD || stuff == TURF || stuff == WATER;
 }
 
 /// Like smoothstep, but also downwards.
@@ -271,12 +277,41 @@ fn worn(stuff: i32, color: vec3<f32>, place: vec4<f32>, size: vec4<f32>, up: f32
         C = mix(C, vec3(0.47, 0.36, 0.215), sand * 0.6);
         rough = 0.9;
         height = k.r * 0.0012 + grit * 0.0012 - crack * 0.003;
+    } else if stuff == TURF {
+        // Blades, lighter and dry patches, and here and there bare earth.
+        let k = tri(vec3(2.8984375));
+        let b = tri(vec3(0.0703125));
+        C *= 0.74 + 0.32 * b.a + 0.2 * c.r;
+        C *= 0.72 + 0.36 * k.r + 0.2 * n.r;
+        C = mix(C, C * vec3(1.3, 1.12, 0.7), ramp(0.45, 0.75, c.a) * 0.45);
+        let bare = ramp(0.62, 0.8, b.r * 0.6 + c.r * 0.4) * 0.5;
+        C = mix(C, vec3(0.3, 0.23, 0.13) * (0.8 + 0.4 * n.r), bare);
+        rough = 0.97;
+        height = n.r * 0.012 + k.r * 0.005;
+    } else if stuff == WATER {
+        // Two layers of waves that run across each other, and surf.
+        let still = P;
+        let t = globals.time;
+        P = still + vec3(t * 0.9, 0.0, t * 0.5);
+        let a = tri(vec3(0.0703125)).r;
+        P = still + vec3(t * -0.5, 0.0, t * 0.7);
+        let b = tri(vec3(0.3125)).r;
+        P = still;
+        let deep = color.r;
+        let wave = a + 0.4 * b;
+        C = mix(vec3(0.1, 0.33, 0.33), vec3(0.012, 0.09, 0.14), ramp(0.0, 2.6, deep));
+        let edge = deep + 0.25 * sin(t * 0.8 + c.a * 9.0) - 0.6 * b;
+        let caps = ramp(0.98, 1.2, wave) * 0.3 * ramp(0.5, 2.0, deep) * fade(1.5);
+        let foam = max(ramp(0.25, -0.1, edge), caps);
+        C = mix(C, vec3(0.8, 0.85, 0.85), foam);
+        rough = mix(0.22, 0.9, foam);
+        height = (a * 0.5 + b * 0.1) * fade(1.2);
     } else if stuff == LEAF {
         C *= 0.62 + 0.75 * n.r;
         C = mix(C, C * vec3(1.35, 1.2, 0.75), ramp(0.45, 0.8, c.a) * 0.5);
         height = n.r * 0.02;
     }
-    if stuff != GROUND && stuff != ROAD && stuff != SKIN && stuff != LAMP && stuff != LEAF {
+    if stuff != GROUND && stuff != ROAD && stuff != SKIN && stuff != LAMP && stuff < LEAF {
         // Blown sand settles on top faces and near the ground.
         let top = ramp(0.55, 0.95, up) * ramp(0.3, 0.75, c.r * 0.6 + n.r * 0.5) * 0.6;
         let low = ramp(0.55, 0.0, place.w) * (0.35 + 0.65 * n.r) * 0.75;
@@ -305,7 +340,7 @@ fn fragment(in: Between, @builtin(front_facing) is_front: bool) -> FragmentOutpu
     PY = dpdy(in.place.xyz);
     PIXEL = length(abs(PX) + abs(PY));
     P = in.place.xyz;
-    if in.stuff != GROUND && in.stuff != STONE && in.stuff != ROAD {
+    if !is_land(in.stuff) {
         P += fract(in.color.a * vec3(17.3, 31.7, 53.1)) * 5.0;
     }
     W = pow(abs(in.facing) + 1e-4, vec3(6.0));
@@ -320,6 +355,13 @@ fn fragment(in: Between, @builtin(front_facing) is_front: bool) -> FragmentOutpu
     pbr.material.metallic = s.metal * 0.25;
     if in.stuff == LAMP {
         pbr.material.emissive = vec4(s.color * 0.35, 0.0);
+    }
+
+    if in.stuff == WATER {
+        // It mirrors the sky, most of all far away.
+        let flat_ = 1.0 - clamp(dot(pbr.N, pbr.V), 0.0, 1.0);
+        let sky = vec3(0.42, 0.56, 0.62) * pow(flat_, 4.0);
+        pbr.material.emissive = vec4(sky, 0.0);
     }
 
     // Light falls on the bumps as if they were there.
