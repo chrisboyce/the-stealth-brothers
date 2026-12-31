@@ -1,8 +1,9 @@
 //! The endless land as seen. It is made in tiles, ahead of the player and in
 //! the background, coarser far away, and taken away behind.
 
-use crate::model::{self, Part};
-use crate::scene::Paint;
+use crate::detail::{Detail, Eye};
+use crate::model::{self, Part, Stuff};
+use crate::surface::Paint;
 use bevy::light::NotShadowCaster;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -24,17 +25,96 @@ const AT_ONCE: usize = 200;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Drawn>()
-        .add_systems(Update, draw_land.after(CarSystems));
+        .add_systems(Startup, load)
+        .add_systems(Update, (draw_land.after(CarSystems), tend_gardens).chain());
 }
 
-/// The ground with its roads, and what stands on it.
-type Meshes = [Option<Mesh>; 2];
+/// What a tile is made of.
+struct Pieces {
+    ground: Option<Mesh>,
+    /// Signs, poles and jumps.
+    things: Option<Mesh>,
+    /// All its plants, for as long as nobody is close.
+    plants: Option<Mesh>,
+    /// The same one by one.
+    each: Vec<(Plant, Transform)>,
+}
 
 #[derive(Default)]
 struct Tile {
     /// How coarse it is: a place in [`REACH`].
     shown: Option<(usize, Entity)>,
-    making: Option<(usize, Task<Meshes>)>,
+    making: Option<(usize, Task<Pieces>)>,
+}
+
+/// On a tile that is drawn: its plants, as one mesh, or one by one while
+/// somebody is close to some of them.
+#[derive(Component)]
+struct Garden {
+    all: Option<Entity>,
+    each: Vec<(Plant, Transform)>,
+    apart: Vec<Entity>,
+    shadows: bool,
+}
+
+/// Plants one by one, to have the close ones fine.
+#[derive(Resource)]
+struct Plants([Detail; 3]);
+
+fn load(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    let both = [model::pine, model::rock, model::bush].map(|build| Detail::new(&mut meshes, build));
+    commands.insert_resource(Plants(both));
+}
+
+/// Takes a tile's plants apart when somebody is close or looks at it through a
+/// scope, and puts them together again. Nothing is built for it, so it can
+/// happen at full speed.
+fn tend_gardens(
+    mut commands: Commands,
+    plants: Res<Plants>,
+    paint: Res<Paint>,
+    cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
+    mut gardens: Query<(Entity, &GlobalTransform, &mut Garden)>,
+    mut visible: Query<&mut Visibility>,
+) {
+    let Ok((at, projection)) = cameras.single() else {
+        return;
+    };
+    let eye = Eye::new(at, projection);
+    for (tile, place, mut garden) in &mut gardens {
+        let garden = &mut *garden;
+        let Some(all) = garden.all else { continue };
+        let was = !garden.apart.is_empty();
+        let is = garden
+            .each
+            .iter()
+            .any(|(_, at)| eye.is_close(place.transform_point(at.translation), 3.0, was));
+        if is == was {
+            continue;
+        }
+        if let Ok(mut visible) = visible.get_mut(all) {
+            *visible = if is {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+        }
+        for entity in std::mem::take(&mut garden.apart) {
+            commands.entity(entity).despawn();
+        }
+        if is {
+            let paint = MeshMaterial3d(paint.0.clone());
+            for (plant, at) in &garden.each {
+                let look = &plants.0[*plant as usize];
+                let mut entity = commands.spawn((look.mesh(), paint.clone(), *at, ChildOf(tile)));
+                if !garden.shadows || *plant == Plant::Bush {
+                    entity.insert(NotShadowCaster);
+                }
+                let entity = entity.id();
+                garden.apart.push(entity);
+            }
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -131,7 +211,7 @@ fn draw_land(
         } else {
             block_on(future::poll_once(task))
         };
-        let Some([ground, things]) = done else {
+        let Some(pieces) = done else {
             continue;
         };
         room -= 1;
@@ -146,18 +226,24 @@ fn draw_land(
                 Transform::from_xyz(x, 0.0, tile.y as f32 * TILE),
                 Visibility::default(),
             ))
-            .with_children(|c| {
-                if let Some(mesh) = ground {
-                    c.spawn((Mesh3d(meshes.add(mesh)), paint.clone(), NotShadowCaster));
-                }
-                if let Some(mesh) = things {
-                    let mut thing = c.spawn((Mesh3d(meshes.add(mesh)), paint));
-                    if level > 0 {
-                        thing.insert(NotShadowCaster);
-                    }
-                }
-            })
             .id();
+        let mut part = |mesh: Option<Mesh>, shadow: bool| {
+            let mesh = Mesh3d(meshes.add(mesh?));
+            let mut part = commands.spawn((mesh, paint.clone(), ChildOf(entity)));
+            if !shadow {
+                part.insert(NotShadowCaster);
+            }
+            Some(part.id())
+        };
+        part(pieces.ground, false);
+        part(pieces.things, level == 0);
+        let all = part(pieces.plants, level == 0);
+        commands.entity(entity).insert(Garden {
+            all,
+            each: pieces.each,
+            apart: Vec::new(),
+            shadows: level == 0,
+        });
         state.shown = Some((level, entity));
     }
 }
@@ -179,7 +265,7 @@ struct Stock {
 static STOCK: LazyLock<Stock> = LazyLock::new(|| {
     let three = |c: [&str; 3]| c.map(model::paint);
     Stock {
-        plants: [model::pine(), model::rock(), model::bush()],
+        plants: [model::pine(false), model::rock(false), model::bush(false)],
         sand: three(["d6bf8f", "d0b988", "dbc596"]),
         slope: three(["b99a68", "b19262", "bfa170"]),
         cliff: three(["a9744f", "a06c49", "b17c56"]),
@@ -192,7 +278,17 @@ static STOCK: LazyLock<Stock> = LazyLock::new(|| {
     }
 });
 
-fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Meshes {
+/// The colour of the ground at a corner.
+fn sand(at: Vec3, up: f32, off_road: f32) -> Color {
+    let stock = &*STOCK;
+    let of = |colours| model::shade(at.xz(), colours);
+    let ease = |from: f32, to: f32, x: f32| ((x - from) / (to - from)).clamp(0.0, 1.0);
+    let flat = of(&stock.verge).mix(&of(&stock.sand), ease(3.0, 7.0, off_road));
+    let slope = of(&stock.slope).mix(&flat, ease(0.84, 0.91, up));
+    of(&stock.cliff).mix(&slope, ease(0.56, 0.68, up))
+}
+
+fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Pieces {
     let stock = &*STOCK;
     // The depot's edge does not lie on the corners of bigger pieces.
     let coarse = if land.meets_depot(tile) {
@@ -200,27 +296,29 @@ fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Meshes {
     } else {
         1 << level
     };
-    let mut ground = Part::default();
+    let mut ground = Part::new(false);
+    let corner = tile.as_vec2() * TILE;
+    // The shades must be the same on both sides of an edge.
+    let on_map = Vec3::new(corner.x % 8192.0, 0.0, corner.y);
     let faces = land.ground(tile, coarse);
-    for (i, face) in faces.iter().enumerate() {
-        let [a, b, c] = face.corners;
-        let up = (b - a).cross(c - a).normalize_or(Vec3::Y).y;
-        let colours = match () {
-            _ if up < 0.62 => &stock.cliff,
-            _ if up < 0.88 => &stock.slope,
-            _ if face.off_road < 5.0 => &stock.verge,
-            _ => &stock.sand,
-        };
-        let pick = random(tile.x * 512 + i as i32, tile.y, 71) * 3.0;
-        ground.triangle(colours[pick as usize % 3], face.corners);
+    for face in &faces {
+        let colours = std::array::from_fn(|i| {
+            sand(
+                on_map + face.corners[i].with_y(0.0),
+                face.normals[i].y,
+                face.off_road[i],
+            )
+        });
+        ground.land(Stuff::Ground, colours, face.corners, face.normals);
     }
     skirts(&mut ground, &faces, coarse as f32 * CELL * 0.5);
     for strip in land.strips(tile, coarse) {
         draw_strip(&mut ground, &strip, level);
     }
 
-    let mut things = Part::default();
-    for (plant, at) in land.plants(tile) {
+    let mut plants = Part::new(false);
+    let mut each = land.plants(tile);
+    for (plant, at) in &each {
         let part = match plant {
             Plant::Pine => &stock.plants[0],
             Plant::Rock => &stock.plants[1],
@@ -228,15 +326,31 @@ fn make(land: &Arc<World>, tile: IVec2, level: usize) -> Meshes {
             Plant::Bush if level == 2 => continue,
             Plant::Bush => &stock.plants[2],
         };
-        things.add(part, at);
+        plants.add(part, *at);
     }
+    // Too far away to come close before the tile is made again.
+    if level > 1 {
+        each.clear();
+    }
+
+    // Few enough to be fine wherever there are shadows.
+    let mut things = Part::new(level == 0);
     for jump in land.jumps(tile) {
         things.add(&model::dirt_bank(&jump), jump.at);
     }
     for (kind, at) in land.props(tile) {
-        draw_prop(&mut things, kind, at);
+        let mut prop = Part::new(level == 0);
+        draw_prop(&mut prop, kind, at);
+        things.add(&prop, at);
     }
-    [ground, things].map(|p| (!p.is_empty()).then(|| p.build()))
+    let [ground, things, plants] =
+        [ground, things, plants].map(|p| (!p.is_empty()).then(|| p.build()));
+    Pieces {
+        ground,
+        things,
+        plants,
+        each,
+    }
 }
 
 /// Walls down from the edges, so that nobody looks through the gap between
@@ -250,8 +364,8 @@ fn skirts(p: &mut Part, faces: &[land::Face], deep: f32) {
             let edge = (a.x == b.x && on_edge(a.x)) || (a.z == b.z && on_edge(a.z));
             if edge {
                 let down = Vec3::NEG_Y * deep;
-                p.triangle(stock.sand[0], [b, a, a + down]);
-                p.triangle(stock.sand[0], [b, a + down, b + down]);
+                p.flat(Stuff::Ground, stock.sand[0], [b, a, a + down]);
+                p.flat(Stuff::Ground, stock.sand[0], [b, a + down, b + down]);
             }
         }
     }
@@ -265,9 +379,13 @@ fn draw_strip(p: &mut Part, strip: &Strip, level: usize) {
         RoadKind::Dirt => &stock.dirt,
     };
     let colour = colours[(random(strip.n, 3, 72) * 3.0) as usize % 3];
+    let stuff = match strip.kind {
+        RoadKind::Dirt => Stuff::Ground,
+        _ => Stuff::Road,
+    };
     let ([a, b, c], [d, e, f]) = (strip.from, strip.to);
     for corners in [[a, b, e], [a, e, d], [b, c, f], [b, f, e]] {
-        p.triangle(colour, corners);
+        p.flat(stuff, colour, corners);
     }
     if level > 1 || strip.kind == RoadKind::Dirt {
         return;
@@ -284,8 +402,8 @@ fn draw_strip(p: &mut Part, strip: &Strip, level: usize) {
             |metres: f32, t: f32| across(strip.from, metres).lerp(across(strip.to, metres), t);
         let [a, b] = [from, to].map(|m| along(m, start));
         let [d, e] = [from, to].map(|m| along(m, end));
-        p.triangle(colour, [a, b, e]);
-        p.triangle(colour, [a, e, d]);
+        p.flat(Stuff::Road, colour, [a, b, e]);
+        p.flat(Stuff::Road, colour, [a, e, d]);
     };
     if strip.kind != RoadKind::Half && strip.n % 3 == 0 {
         line(stock.yellow, -0.09, 0.09, 0.0, 0.8);
@@ -297,6 +415,7 @@ fn draw_strip(p: &mut Part, strip: &Strip, level: usize) {
     }
 }
 
+/// Around its own foot. Its place only makes it differ from others.
 fn draw_prop(p: &mut Part, kind: PropKind, at: Transform) {
     const WOOD: &str = "7a5b3c";
     const DARK: &str = "3a3d3c";
@@ -304,13 +423,13 @@ fn draw_prop(p: &mut Part, kind: PropKind, at: Transform) {
     const WHITE: &str = "e9e4d6";
     let board = |i: usize| {
         let (size, middle) = kind.solids()[i];
-        (size, at * Transform::from_translation(middle))
+        (size, Transform::from_translation(middle))
     };
     match kind {
         PropKind::Pole => {
             let (size, middle) = board(0);
             p.block(WOOD, size, middle);
-            let arm = at * Transform::from_xyz(0.0, 8.3, 0.0);
+            let arm = Transform::from_xyz(0.0, 8.3, 0.0);
             p.block(WOOD, Vec3::new(2.4, 0.16, 0.16), arm);
         }
         PropKind::Billboard => {

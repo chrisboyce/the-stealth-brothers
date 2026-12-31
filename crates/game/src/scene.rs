@@ -1,6 +1,8 @@
 //! The driving course as seen: ground, plants, ramps, targets, sun and sky.
 
+use crate::detail::Detail;
 use crate::model;
+use crate::surface::{Paint, Surface};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -14,23 +16,18 @@ pub fn plugin(app: &mut App) {
             brightness: 1100.0,
             ..default()
         })
-        .add_systems(PreStartup, make_paint)
         .add_systems(Startup, setup)
         .add_systems(Update, (tip_targets, carry_sky));
 }
 
-/// The one material that takes its colours from the models.
-#[derive(Resource, Clone)]
-pub struct Paint(pub Handle<StandardMaterial>);
-
 /// The meshes of what grows and lies about.
-struct Plants([Mesh3d; 3]);
+struct Plants([Detail; 3]);
 
 impl Plants {
     fn spawn(
         &self,
         commands: &mut Commands,
-        paint: &MeshMaterial3d<StandardMaterial>,
+        paint: &MeshMaterial3d<Surface>,
         plant: Plant,
         at: Transform,
     ) {
@@ -39,7 +36,7 @@ impl Plants {
             Plant::Rock => &self.0[1],
             Plant::Bush => &self.0[2],
         };
-        let mut entity = commands.spawn((mesh.clone(), paint.clone(), at));
+        let mut entity = commands.spawn((mesh.mesh(), paint.clone(), at));
         if plant == Plant::Bush {
             entity.insert(NotShadowCaster);
         }
@@ -52,14 +49,6 @@ struct Target(usize, f32);
 
 #[derive(Component)]
 struct Sky;
-
-fn make_paint(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
-    commands.insert_resource(Paint(materials.add(StandardMaterial {
-        perceptual_roughness: 0.88,
-        reflectance: 0.25,
-        ..default()
-    })));
-}
 
 fn setup(
     mut commands: Commands,
@@ -86,7 +75,7 @@ fn setup(
     ));
     commands.spawn((
         Sky,
-        Mesh3d(meshes.add(model::sky())),
+        Mesh3d(meshes.add(model::sky().build())),
         MeshMaterial3d(materials.add(StandardMaterial {
             unlit: true,
             fog_enabled: false,
@@ -100,26 +89,26 @@ fn setup(
 
     let paint = MeshMaterial3d(paint.0.clone());
     commands.spawn((
-        Mesh3d(meshes.add(model::ground())),
+        Mesh3d(meshes.add(model::ground().build())),
         paint.clone(),
         NotShadowCaster,
     ));
     for ramp in course::ramps() {
         commands.spawn((
-            Mesh3d(meshes.add(model::ramp(&ramp))),
+            Mesh3d(meshes.add(model::ramp(&ramp).build())),
             paint.clone(),
             ramp.at,
         ));
     }
     let plants = Plants(
-        [model::pine(), model::rock(), model::bush()].map(|m| Mesh3d(meshes.add(m.build()))),
+        [model::pine, model::rock, model::bush].map(|build| Detail::new(&mut meshes, build)),
     );
     for (plant, at) in course::plants() {
         plants.spawn(&mut commands, &paint, plant, at);
     }
-    let target = Mesh3d(meshes.add(model::target()));
+    let target = Detail::new(&mut meshes, model::target);
     for (i, place) in places.0.iter().enumerate() {
-        commands.spawn((Target(i, 0.0), target.clone(), paint.clone(), *place));
+        commands.spawn((Target(i, 0.0), target.mesh(), paint.clone(), *place));
     }
 }
 

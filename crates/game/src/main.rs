@@ -6,16 +6,20 @@
 mod bot;
 mod cars;
 mod depot;
+mod detail;
+mod figure;
 mod highway;
 mod hud;
 mod menu;
 mod model;
+mod part;
 mod perf;
 mod pictures;
 mod player;
 mod scene;
 mod sound;
 mod startup_ok;
+mod surface;
 mod update;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -94,7 +98,7 @@ fn main() -> AppExit {
         .add_plugins(tsb_sim::SimPlugin)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins((
-            scene::plugin,
+            (surface::plugin, detail::plugin, scene::plugin),
             player::plugin,
             cars::plugin,
             depot::plugin,

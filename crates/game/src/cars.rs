@@ -1,9 +1,10 @@
 //! Cars, the people in and around them, and what flies off them: dust, shots
 //! and sparks.
 
+use crate::detail::Detail;
 use crate::model;
 use crate::player::{EYE_HEIGHT, Options};
-use crate::scene::Paint;
+use crate::surface::Paint;
 use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -71,9 +72,9 @@ pub struct Impact {
 
 #[derive(Resource)]
 struct Look {
-    cars: [Handle<Mesh>; 5],
-    wheel: Handle<Mesh>,
-    gun: Handle<Mesh>,
+    cars: [Detail; 5],
+    wheel: Detail,
+    gun: Detail,
     puff: Handle<Mesh>,
     tracer: Handle<Mesh>,
     dust: [Handle<StandardMaterial>; 3],
@@ -120,14 +121,20 @@ fn load(
     let dust = [rough("c4b28c"), rough("9a9a6a"), rough("3b3835")];
     commands.insert_resource(Look {
         cars: [
-            meshes.add(model::car(model::OLIVE, model::OLIVE_DARK)),
-            meshes.add(model::car(model::SAND, model::SAND_DARK)),
-            meshes.add(model::car(model::OLIVE, model::OLIVE_DARK)),
-            meshes.add(model::car("c07a35", "8d5626")),
-            meshes.add(model::truck()),
+            Detail::new(&mut meshes, |f| {
+                model::car(model::OLIVE, model::OLIVE_DARK, f)
+            }),
+            Detail::new(&mut meshes, |f| {
+                model::car(model::SAND, model::SAND_DARK, f)
+            }),
+            Detail::new(&mut meshes, |f| {
+                model::car(model::OLIVE, model::OLIVE_DARK, f)
+            }),
+            Detail::new(&mut meshes, |f| model::car("c07a35", "8d5626", f)),
+            Detail::new(&mut meshes, model::truck),
         ],
-        wheel: meshes.add(model::wheel()),
-        gun: meshes.add(model::gun()),
+        wheel: Detail::new(&mut meshes, model::wheel),
+        gun: Detail::new(&mut meshes, model::gun),
         puff: meshes.add(Sphere::new(1.0).mesh().ico(0).expect("few enough faces")),
         tracer: meshes.add(Cuboid::new(0.05, 0.05, 1.0)),
         dust,
@@ -147,23 +154,23 @@ fn dress_cars(
     let paint = MeshMaterial3d(paint.0.clone());
     let ground = Vec3::NEG_Y * RIDE_HEIGHT;
     for (entity, car) in &new {
-        let body = look.cars[usize::from(car.look) % 5].clone();
+        let body = &look.cars[usize::from(car.look) % 5];
         commands.entity(entity).with_children(|c| {
             c.spawn((
-                Mesh3d(body),
+                body.mesh(),
                 paint.clone(),
                 Transform::from_translation(ground),
             ));
             c.spawn((
                 Mounted,
-                Mesh3d(look.gun.clone()),
+                look.gun.mesh(),
                 paint.clone(),
                 Transform::from_translation(ground + model::GUN),
             ));
             for (i, at) in WHEELS.into_iter().enumerate() {
                 c.spawn((
                     Wheel(i, 0.0),
-                    Mesh3d(look.wheel.clone()),
+                    look.wheel.mesh(),
                     paint.clone(),
                     Transform::from_translation(at),
                 ));
@@ -245,7 +252,7 @@ fn dress_players(
                 for seated in [false, true] {
                     c.spawn((
                         Figure { seated },
-                        Mesh3d(meshes.add(model::person(vest, seated))),
+                        Detail::new(&mut meshes, |f| model::person(vest, seated, f)).mesh(),
                         MeshMaterial3d(paint.0.clone()),
                         Visibility::Hidden,
                     ));

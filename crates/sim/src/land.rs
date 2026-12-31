@@ -211,7 +211,10 @@ pub struct Spot {
 /// One triangle of ground.
 pub struct Face {
     pub corners: [Vec3; 3],
-    pub off_road: f32,
+    /// Which way the land faces at each corner, as if it were smooth.
+    pub normals: [Vec3; 3],
+    /// Metres from each corner to the edge of the nearest road.
+    pub off_road: [f32; 3],
 }
 
 /// A piece of road, across from -Z to +Z at both ends: edge, middle, edge.
@@ -715,6 +718,7 @@ impl World {
         let own = self.section(k);
         let next = self.section(k + 1);
         let mut corners = Vec::with_capacity((n + 1) * (n + 1));
+        let mut heights = Vec::with_capacity((n + 1) * (n + 1));
         for j in 0..=n {
             for i in 0..=n {
                 let (dx, dz) = (i as f32 * step, j as f32 * step);
@@ -726,6 +730,7 @@ impl World {
                     (&next, 0.0)
                 };
                 let mut spot = self.spot_in(section, along, x, z0 + dz);
+                heights.push(spot.height);
                 if coarse > 1 && spot.off_road < step {
                     // Big triangles must not stick out through the road.
                     spot.height -= 0.12 * step;
@@ -733,6 +738,23 @@ impl World {
                 corners.push((Vec3::new(dx, spot.height, dz), spot.off_road));
             }
         }
+        // From the heights on both sides, some of which are on other tiles.
+        let height = |i: i32, j: i32| {
+            let (side, inside) = (n as i32 + 1, 0..=n as i32);
+            if inside.contains(&i) && inside.contains(&j) {
+                heights[(j * side + i) as usize]
+            } else {
+                self.height(start + f64::from(i as f32 * step), z0 + j as f32 * step)
+            }
+        };
+        let normals: Vec<Vec3> = (0..=n as i32)
+            .flat_map(|j| (0..=n as i32).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let x = height(i - 1, j) - height(i + 1, j);
+                let z = height(i, j - 1) - height(i, j + 1);
+                Vec3::new(x, 2.0 * step, z).normalize()
+            })
+            .collect();
         let land = own.depot_land();
         let mut out = Vec::with_capacity(2 * n * n);
         for j in 0..n {
@@ -741,8 +763,8 @@ impl World {
                 if land.is_some_and(|land| land.contains(middle)) {
                     continue;
                 }
-                let [a, b, c, d] = [(0, 0), (0, 1), (1, 1), (1, 0)]
-                    .map(|(p, q)| corners[(j + q) * (n + 1) + i + p]);
+                let [a, b, c, d] =
+                    [(0, 0), (0, 1), (1, 1), (1, 0)].map(|(p, q)| (j + q) * (n + 1) + i + p);
                 // Not all cut the same way, which would look like corduroy.
                 let faces = if (i + j) % 2 == 0 {
                     [[a, b, c], [a, c, d]]
@@ -750,8 +772,9 @@ impl World {
                     [[a, b, d], [b, c, d]]
                 };
                 out.extend(faces.map(|f| Face {
-                    corners: f.map(|c| c.0),
-                    off_road: (f[0].1 + f[1].1 + f[2].1) / 3.0,
+                    corners: f.map(|c| corners[c].0),
+                    normals: f.map(|c| normals[c]),
+                    off_road: f.map(|c| corners[c].1),
                 }));
             }
         }

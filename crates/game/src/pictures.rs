@@ -1,10 +1,10 @@
-//! `tsb --pictures DIR`: play a short scene by itself, without a window, and
+//! `tsb --pictures DIR [KIND or NAME]`: play a short scene by itself, without a window, and
 //! save pictures of it. For looking at models and views on a machine without a
 //! screen (there, set VK_ICD_FILENAMES to $TSB_SOFTWARE_VULKAN). It also says
 //! how long the frames took, which on a Deck hints at how the game will run.
 
 use crate::player::{FirstPerson, GoTo, Options, Place};
-use crate::{cars, depot, highway, hud, menu, perf, player, scene, update};
+use crate::{cars, depot, detail, highway, hud, menu, perf, player, scene, surface, update};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::camera::RenderTarget;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -17,15 +17,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tsb_net::{NetCommand, NetPlugin, Origin};
 use tsb_sim::car::Pedals;
+use tsb_sim::course::Plant;
+use tsb_sim::depot as plan;
 use tsb_sim::fight::{Act, Arms, Gun};
 use tsb_sim::ground::NextMap;
+use tsb_sim::guards::Guard;
 use tsb_sim::range::Trigger;
 use tsb_sim::{
     Car, DriverInput, Land, MySeat, Seat, SeatRequest, SimPlugin, autopilot, course, fleet,
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 28] = [
+const SCRIPT: [(u32, &str, Scene); 37] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -90,27 +93,69 @@ const SCRIPT: [(u32, &str, Scene); 28] = [
         Scene::Stand((80.0, 128.5), (88.0, 140.0, 1.0), Hold::Auto),
     ),
     (1590, "depot-10-boom", Scene::Boom),
+    // Things from close by.
+    (1660, "close-1-guard", Scene::Guard(1.5)),
+    (1700, "close-2-guard", Scene::Guard(5.0)),
+    (
+        1740,
+        "close-3-barrels",
+        Scene::Stand((81.2, 108.6), (83.5, 110.5, 0.5), Hold::Rifle),
+    ),
+    (
+        1780,
+        "close-4-sandbags",
+        Scene::Stand((67.6, 98.9), (67.2, 100.8, 0.6), Hold::Auto),
+    ),
+    (
+        1820,
+        "close-5-lorry",
+        Scene::Stand((51.5, 100.5), (48.2, 104.0, 1.2), Hold::Auto),
+    ),
+    (
+        1860,
+        "close-6-office",
+        Scene::Stand((63.5, 137.8), (66.0, 140.0, 1.2), Hold::Auto),
+    ),
+    (
+        1900,
+        "close-7-tanks",
+        Scene::Stand((84.0, 104.5), (88.0, 114.0, 1.6), Hold::Auto),
+    ),
+    (1940, "close-8-jeep", Scene::Near(Near::Jeep)),
+    (1980, "close-9-rock", Scene::Near(Near::Rock)),
     // The highway: at the start, then flat out, and from above.
-    (1700, "highway-0-start", Scene::Start),
-    (1900, "highway-1", Scene::Road { chase: false }),
-    (2400, "highway-2", Scene::Road { chase: true }),
-    (3000, "highway-3", Scene::Road { chase: false }),
-    (3600, "highway-4", Scene::Road { chase: true }),
-    (4200, "highway-5", Scene::Road { chase: false }),
-    (4800, "highway-6", Scene::Road { chase: true }),
-    (5400, "highway-7", Scene::Road { chase: false }),
-    (6000, "highway-8", Scene::Road { chase: true }),
+    (2100, "highway-0-start", Scene::Start),
+    (2300, "highway-1", Scene::Road { chase: false }),
+    (2800, "highway-2", Scene::Road { chase: true }),
+    (3400, "highway-3", Scene::Road { chase: false }),
+    (4000, "highway-4", Scene::Road { chase: true }),
+    (4600, "highway-5", Scene::Road { chase: false }),
+    (5200, "highway-6", Scene::Road { chase: true }),
+    (5800, "highway-7", Scene::Road { chase: false }),
+    (6400, "highway-8", Scene::Road { chase: true }),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
+enum Near {
+    Jeep,
+    Rock,
+}
+
 enum Scene {
     Walk,
-    Drive { chase: bool },
+    Drive {
+        chase: bool,
+    },
     Gun,
     Stand((f32, f32), (f32, f32, f32), Hold),
+    Near(Near),
+    /// This far in front of one of the guards.
+    Guard(f32),
     Boom,
     Start,
-    Road { chase: bool },
+    Road {
+        chase: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -169,7 +214,7 @@ pub fn run(folder: &str, from: &str) -> AppExit {
     .add_plugins((
         NetPlugin(tsb_net::Options::new(None)),
         SimPlugin,
-        scene::plugin,
+        (surface::plugin, detail::plugin, scene::plugin),
         player::plugin,
         cars::plugin,
         depot::plugin,
@@ -207,6 +252,7 @@ fn act(
     land: Res<Land>,
     origin: Res<Origin>,
     cars: Query<(&Car, &Transform)>,
+    guards: Query<(&Guard, &Transform)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     studio.frame += 1;
@@ -221,7 +267,12 @@ fn act(
     let frame = studio.frame;
     // A kind of picture that was asked for ends with the next kind.
     let kind = studio.from.split('-').next().unwrap_or_default().to_owned();
-    let wanted = |name: &str| kind.is_empty() || name.starts_with(&kind);
+    let only = SCRIPT.iter().any(|s| s.1 == studio.from);
+    let from = studio.from.clone();
+    let wanted = |name: &str| match only {
+        true => name == from,
+        false => kind.is_empty() || name.starts_with(&kind),
+    };
     let last = SCRIPT.iter().rfind(|s| wanted(s.1)).map_or(0, |s| s.0);
     let Some((due, name, scene)) = SCRIPT.iter().find(|s| s.0 >= frame && wanted(s.1)) else {
         // The last picture takes a moment to arrive.
@@ -265,6 +316,44 @@ fn act(
                 fp.force_zoom = *hold == Hold::Scope;
                 let ground = site.on_ground(Vec2::from(*from));
                 fp.put(ground, site.place(Vec2::new(to.0, to.1), to.2));
+            }
+            None
+        }
+        Scene::Near(what) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            let (at, far) = match what {
+                Near::Jeep => (plan::CARS[0].1, Vec2::new(3.0, 2.6)),
+                Near::Rock => {
+                    let rocks = plan::plants().into_iter().filter(|p| p.0 == Plant::Rock);
+                    let near = rocks.map(|p| Vec2::new(p.1.translation.x, -p.1.translation.z));
+                    let gate = Vec2::new(80.0, 60.0);
+                    let first = near.min_by(|a, b| a.distance(gate).total_cmp(&b.distance(gate)));
+                    (first.expect("a rock"), Vec2::new(2.2, 1.2))
+                }
+            };
+            for mut fp in &mut players {
+                fp.put(site.on_ground(at + far), site.on_ground(at) + Vec3::Y * 0.7);
+            }
+            None
+        }
+        Scene::Guard(far) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            let guard = guards.iter().min_by_key(|g| g.0.id);
+            for mut fp in &mut players {
+                let Some((_, at)) = guard else {
+                    // Close enough for them to be there.
+                    fp.put(
+                        site.on_ground(Vec2::new(66.0, 82.0)),
+                        site.place(Vec2::ZERO, 0.0),
+                    );
+                    continue;
+                };
+                let beside = at.forward() * *far + at.right() * *far * 0.5;
+                fp.put(at.translation + beside, at.translation + Vec3::Y * 1.2);
             }
             None
         }

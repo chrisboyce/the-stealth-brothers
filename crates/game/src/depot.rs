@@ -2,11 +2,14 @@
 //! blocks for now, and the local player's hands and guns.
 
 use crate::cars::Shake;
-use crate::model::{self, Part};
+use crate::detail::Detail;
+use crate::model::{self, Part, Stuff};
+use crate::part::Dye;
 use crate::player::{EYE_HEIGHT, FirstPerson};
-use crate::scene::Paint;
+use crate::surface::Paint;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
+use std::collections::BTreeMap;
 use tsb_net::{LocalPlayer, Origin};
 use tsb_sim::course::{Plant, random};
 use tsb_sim::depot::{self, Depot, Kind, Of};
@@ -40,47 +43,93 @@ struct Shows {
 /// All depots look the same.
 #[derive(Resource)]
 struct DepotLook {
-    /// With whether it casts a shadow.
-    always: Vec<(Mesh3d, bool)>,
-    parts: Vec<(Shows, Mesh3d)>,
+    ground: Mesh3d,
+    /// What always stands, with whether it casts a shadow.
+    always: Vec<(Detail, bool)>,
+    parts: Vec<(Shows, Detail)>,
+}
+
+/// The depot is drawn in pieces this big, so that only the close ones are fine.
+const PIECE: f32 = 24.0;
+
+/// What always stands, by piece: with a shadow, and without.
+fn standing(fine: bool) -> BTreeMap<(i32, i32), [Part; 2]> {
+    let mut pieces = BTreeMap::new();
+    let mut piece = |at: Vec3, shadow: bool, make: &dyn Fn(&mut Part)| {
+        let [x, z] = (at.xz() / PIECE).floor().as_ivec2().to_array();
+        let both = pieces
+            .entry((x, z))
+            .or_insert_with(|| [Part::new(fine), Part::new(fine)]);
+        make(&mut both[usize::from(!shadow)]);
+    };
+    let bank = depot::bank();
+    piece(bank.at.translation, true, &|p| {
+        p.add(&model::dirt_bank(&bank), bank.at);
+    });
+    let [pine, rock, bush] = [model::pine(fine), model::rock(fine), model::bush(fine)];
+    for (plant, at) in depot::plants() {
+        let model = match plant {
+            Plant::Pine => &pine,
+            Plant::Rock => &rock,
+            Plant::Bush => &bush,
+        };
+        piece(at.translation, plant != Plant::Bush, &|p| {
+            p.add(model, at);
+        });
+    }
+    for solid in depot::solids().iter().filter(|s| !breaks(s.kind)) {
+        piece(solid.at, true, &|p| {
+            build(p, solid.kind, solid.at, solid.size);
+        });
+    }
+    piece(depot::place(SIGN, 0.0), true, &sign);
+    pieces
+}
+
+/// Whether it can be broken, and so needs a mesh of its own.
+fn breaks(kind: Kind) -> bool {
+    matches!(kind, Kind::Gate | Kind::Tank(_) | Kind::Tower)
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    let mut land = ground();
+    road_lines(&mut land);
     let mut look = DepotLook {
-        always: vec![(Mesh3d(meshes.add(ground())), false)],
+        ground: Mesh3d(meshes.add(land.build())),
+        always: Vec::new(),
         parts: Vec::new(),
     };
-    let (mut standing, mut bushes) = (Part::default(), Part::default());
-    let bank = depot::bank();
-    standing.add(&model::dirt_bank(&bank), bank.at);
-    let [pine, rock, bush] = [model::pine(), model::rock(), model::bush()];
-    for (plant, at) in depot::plants() {
-        match plant {
-            Plant::Pine => standing.add(&pine, at),
-            Plant::Rock => standing.add(&rock, at),
-            Plant::Bush => bushes.add(&bush, at),
-        };
-    }
-    look.always
-        .push((Mesh3d(meshes.add(bushes.build())), false));
-    for solid in depot::solids() {
-        let mut own = Part::default();
-        let breaks = matches!(solid.kind, Kind::Gate | Kind::Tank(_) | Kind::Tower);
-        let part = if breaks { &mut own } else { &mut standing };
-        build(part, solid.kind, solid.at, solid.size);
-        if breaks {
-            let shows = Shows {
-                kind: solid.kind,
-                broken: false,
-            };
-            look.parts.push((shows, Mesh3d(meshes.add(own.build()))));
+    let (plain, fine) = (standing(false), standing(true));
+    for (place, both) in &plain {
+        for (i, part) in both.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+            let pick = |f: bool| if f { &fine[place][i] } else { part }.clone();
+            look.always.push((Detail::new(&mut meshes, pick), i == 0));
         }
     }
-    trimmings(&mut standing);
-    look.always
-        .push((Mesh3d(meshes.add(standing.build())), true));
+    let mut show = |kind, broken, make: &dyn Fn(&mut Part)| {
+        let detail = Detail::new(&mut meshes, |fine| {
+            let mut part = Part::new(fine);
+            make(&mut part);
+            part
+        });
+        look.parts.push((Shows { kind, broken }, detail));
+    };
+    for solid in depot::solids().iter().filter(|s| breaks(s.kind)) {
+        show(solid.kind, false, &|p| {
+            build(p, solid.kind, solid.at, solid.size)
+        });
+    }
+    show(Kind::Tower, false, &ladder);
+    // What is left of things.
+    show(Kind::Tower, true, &fallen);
+    for i in 0..depot::TANKS.len() {
+        show(Kind::Tank(i as u8), true, &|p| wreck(p, i));
+    }
+    show(Kind::Gate, true, &bent);
+    commands.insert_resource(look);
+}
 
-    let mut ladder = Part::default();
+fn ladder(ladder: &mut Part) {
     let foot = depot::place(depot::TOWER, 0.0);
     let (x, z) = (foot.x, foot.z);
     for s in [-0.3, 0.3] {
@@ -106,14 +155,11 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
             0.04,
         );
     }
-    let mut spawn = |part: &Part, kind, broken| {
-        let mesh = Mesh3d(meshes.add(part.build()));
-        look.parts.push((Shows { kind, broken }, mesh));
-    };
-    spawn(&ladder, Kind::Tower, false);
+}
 
-    // What is left of things.
-    let mut fallen = Part::default();
+fn fallen(fallen: &mut Part) {
+    let foot = depot::place(depot::TOWER, 0.0);
+    let (x, z) = (foot.x, foot.z);
     for i in 0..9 {
         let r = |salt| random(i, 5, salt);
         let at = Transform::from_xyz(
@@ -124,32 +170,30 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         .with_rotation(Quat::from_euler(EulerRot::YXZ, r(4) * 6.0, 0.2, r(5) * 0.4));
         fallen.block(WOOD, Vec3::new(0.3, 0.25, 2.0 + 2.5 * r(6)), at);
     }
-    spawn(&fallen, Kind::Tower, true);
-    for (i, at) in depot::TANKS.into_iter().enumerate() {
-        let p = depot::place(at, 0.0);
-        let mut wreck = Part::default();
-        let flat = Transform::from_translation(p + Vec3::Y * 0.04);
-        wreck.cone("35302b", 5.5, 5.5, 0.08, 14, flat);
-        for k in 0..9 {
-            let a = k as f32 / 9.0 * std::f32::consts::TAU;
-            let tall = 0.3 + random(k, i as i32, 9) * 1.1;
-            let at = Transform::from_translation(
-                p + Vec3::new(a.cos(), 0.0, a.sin()) * 2.4 + Vec3::Y * tall / 2.0,
-            )
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, -a, 0.0, -0.25));
-            wreck.block("4a3a30", Vec3::new(0.08, tall, 1.5), at);
-        }
-        spawn(&wreck, Kind::Tank(i as u8), true);
+}
+
+fn wreck(wreck: &mut Part, i: usize) {
+    let p = depot::place(depot::TANKS[i], 0.0);
+    let flat = Transform::from_translation(p + Vec3::Y * 0.04);
+    wreck.cone(("35302b", Stuff::Stone), 5.5, 5.5, 0.08, 14, flat);
+    for k in 0..9 {
+        let a = k as f32 / 9.0 * std::f32::consts::TAU;
+        let tall = 0.3 + random(k, i as i32, 9) * 1.1;
+        let at = Transform::from_translation(
+            p + Vec3::new(a.cos(), 0.0, a.sin()) * 2.4 + Vec3::Y * tall / 2.0,
+        )
+        .with_rotation(Quat::from_euler(EulerRot::YXZ, -a, 0.0, -0.25));
+        wreck.block(("4a3a30", Stuff::Metal), Vec3::new(0.08, tall, 1.5), at);
     }
-    let mut bent = Part::default();
+}
+
+fn bent(bent: &mut Part) {
     for s in [-1.0, 1.0] {
         let at = Transform::from_translation(depot::place(Vec2::new(75.0 + s * 4.9, 100.5), 0.75))
             .with_rotation(Quat::from_euler(EulerRot::YXZ, s * 1.2, 0.9, 0.0));
         bent.block(RED, Vec3::new(0.12, 2.0, 0.12), at);
         bent.block(STEEL, Vec3::new(3.4, 0.1, 0.1), at);
     }
-    spawn(&bent, Kind::Gate, true);
-    commands.insert_resource(look);
 }
 
 fn draw_depots(
@@ -185,14 +229,15 @@ fn draw_depots(
         commands
             .spawn((Drawn, Of(k), site.transform(), Visibility::default()))
             .with_children(|c| {
-                for (mesh, shadow) in &look.always {
-                    let mut part = c.spawn((mesh.clone(), paint.clone()));
+                c.spawn((look.ground.clone(), paint.clone(), NotShadowCaster));
+                for (detail, shadow) in &look.always {
+                    let mut part = c.spawn((detail.mesh(), paint.clone()));
                     if !shadow {
                         part.insert(NotShadowCaster);
                     }
                 }
-                for (shows, mesh) in &look.parts {
-                    c.spawn((*shows, Of(k), mesh.clone(), paint.clone()));
+                for (shows, detail) in &look.parts {
+                    c.spawn((*shows, Of(k), detail.mesh(), paint.clone()));
                 }
             });
     }
@@ -211,17 +256,17 @@ const YELLOW: &str = "e3b23c";
 
 fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
     let place = Transform::from_translation(at);
-    let mut block = |colour: &str| {
+    let mut block = |colour: Dye| {
         p.block(colour, size, place);
     };
     match kind {
-        Kind::Office => block("a4785f"),
-        Kind::Garage => block("76836d"),
-        Kind::Blue => block("44709a"),
-        Kind::Red => block("a8553d"),
-        Kind::White => block("c9c6b8"),
+        Kind::Office => block(("a4785f", Stuff::Concrete).into()),
+        Kind::Garage => block("76836d".into()),
+        Kind::Blue => block("44709a".into()),
+        Kind::Red => block("a8553d".into()),
+        Kind::White => block("c9c6b8".into()),
         Kind::Crate => {
-            block("a9814b");
+            block("a9814b".into());
             // A frame around it.
             for side in [-1.0, 1.0] {
                 let up = Transform::from_xyz(0.0, side * (size.y / 2.0 - 0.09), 0.0);
@@ -252,7 +297,11 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                         if z == 0.0 { 0.96 } else { 0.47 } * size.z,
                     );
                     let colour = if i % 2 == 0 { "c4b48c" } else { "b8a67c" };
-                    p.block(colour, sack, on(foot, x * size.x, up, z * size.z));
+                    p.block(
+                        (colour, Stuff::Cloth),
+                        sack,
+                        on(foot, x * size.x, up, z * size.z),
+                    );
                 }
             }
         }
@@ -282,7 +331,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                     let z = (i as f32 - (n - 1) as f32 / 2.0) * r * 2.0;
                     let end = |s: f32| (foot + Vec3::new(s * size.x / 2.0, up, z)).to_array();
                     let colour = if (row + i) % 2 == 0 { STEEL } else { "8d6f5c" };
-                    p.bar(colour, end(-1.0), end(1.0), r * 0.97);
+                    p.bar((colour, Stuff::Metal), end(-1.0), end(1.0), r * 0.97);
                 }
             }
         }
@@ -313,7 +362,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                         "a48e60"
                     };
                     let bag = Vec3::new(long * 0.96, tall * 0.95, deep);
-                    p.block(colour, bag, on(at, x, up, 0.0));
+                    p.soft((colour, Stuff::Cloth), bag, 0.08, on(at, x, up, 0.0));
                 }
             }
         }
@@ -332,7 +381,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
             p.block(DARK, back, on(foot, 0.0, back.y / 2.0, 0.0));
         }
         Kind::Shelf => {
-            block(STEEL);
+            block(STEEL.into());
             for i in 0..3 {
                 let up = (i as f32 - 1.0) * size.y * 0.3;
                 for k in 0..5 {
@@ -343,11 +392,11 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                 }
             }
         }
-        Kind::Tower => block(WOOD),
-        Kind::Concrete => block("b7b3a6"),
-        Kind::Asphalt => block("55565a"),
+        Kind::Tower => block(WOOD.into()),
+        Kind::Concrete => block(("b7b3a6", Stuff::Concrete).into()),
+        Kind::Asphalt => block(("55565a", Stuff::Road).into()),
         Kind::Stash(_) => {
-            block("55613f");
+            block("55613f".into());
             let lid = Vec3::new(size.x + 0.06, 0.1, size.z + 0.06);
             p.block(
                 YELLOW,
@@ -356,7 +405,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
             );
         }
         Kind::AlarmBox => {
-            block(YELLOW);
+            block(YELLOW.into());
             let lamp = Transform::from_translation(at + Vec3::Y * (size.y / 2.0 + 0.1));
             p.cone(RED, 0.12, 0.08, 0.22, 8, lamp);
         }
@@ -486,21 +535,29 @@ fn lorry(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
     }
 }
 
-/// What nobody can bump into: lines on the road, and a sign.
-fn trimmings(p: &mut Part) {
+fn road_lines(p: &mut Part) {
+    let colour = model::paint("e6d9a8");
     for i in -20..80 {
         let at = Vec2::new(i as f32 * 6.0 + 60.0, 74.0);
         if !(-56.0..264.0).contains(&at.x) {
             continue;
         }
         let ends = [-1.3, 1.3].map(|d| depot::on_ground(at + Vec2::X * d));
-        let level = |v: Vec3| Vec3::new(v.x, v.y.max(0.0), v.z);
-        let ends = ends.map(level);
-        let line = Transform::from_translation((ends[0] + ends[1]) / 2.0 + Vec3::Y * 0.03)
-            .looking_to(ends[1] - ends[0], Vec3::Y);
-        p.block("e6d9a8", Vec3::new(0.18, 0.03, 2.6), line);
+        let corner = |end: usize, side: f32| {
+            let v = ends[end];
+            Vec3::new(v.x, v.y.max(0.0) + 0.045, v.z + side * 0.09)
+        };
+        let [a, b, c, d] = [(0, 1.0), (1, 1.0), (1, -1.0), (0, -1.0)].map(|(e, s)| corner(e, s));
+        p.flat(Stuff::Road, colour, [a, b, c]);
+        p.flat(Stuff::Road, colour, [a, c, d]);
     }
-    let sign = depot::place(Vec2::new(66.0, 90.0), 0.0);
+}
+
+const SIGN: Vec2 = Vec2::new(66.0, 90.0);
+
+/// Nobody can bump into it.
+fn sign(p: &mut Part) {
+    let sign = depot::place(SIGN, 0.0);
     for s in [-1.4, 1.4] {
         let (x, z) = (sign.x + s, sign.z);
         p.bar(DARK, [x, 0.0, z], [x, 3.4, z], 0.07);
@@ -510,35 +567,42 @@ fn trimmings(p: &mut Part) {
     p.block(WHITE, Vec3::new(2.9, 0.25, 0.16), board);
 }
 
-fn ground() -> Mesh {
-    let mut p = Part::default();
-    for (i, corners) in depot::triangles().into_iter().enumerate() {
+fn ground() -> Part {
+    let mut p = Part::new(false);
+    let three = |c: [&str; 3]| c.map(model::paint);
+    let road = three(["55565a", "525357", "58595d"]);
+    let gully = three(["9c7c52", "94754d", "a48458"]);
+    let yard = three(["cbbd9c", "c6b796", "d0c2a2"]);
+    let drive = three(["bfa474", "b99e6e", "c4a97a"]);
+    let slope = three(["a78a5c", "9f8356", "ae9163"]);
+    let sand = three(["d6bf8f", "d0b988", "dbc596"]);
+    for corners in depot::triangles() {
         let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
         let at = Vec2::new(middle.x, -middle.z);
-        let pick = |colours: [&str; 3]| {
-            let r = random(i as i32, 0, 56);
-            model::paint(colours[(r * 3.0) as usize % 3])
+        let normals =
+            corners.map(|c| model::slope(c.xz(), |at| depot::height(Vec2::new(at.x, -at.y))));
+        // Roads and yards end where a face does. The rest blends.
+        let whole = match () {
+            _ if (depot::ROAD.0..depot::ROAD.1).contains(&at.y) && depot::in_gully(at) < 0.05 => {
+                Some(&road)
+            }
+            _ if depot::in_gully(at) > 0.1 => Some(&gully),
+            _ if depot::YARD.contains(at) => Some(&yard),
+            _ if (71.0..79.0).contains(&at.x) && (80.0..98.0).contains(&at.y) => Some(&drive),
+            _ => None,
         };
-        let normal = (corners[1] - corners[0])
-            .cross(corners[2] - corners[0])
-            .normalize_or(Vec3::Y);
-        let colour = if (depot::ROAD.0..depot::ROAD.1).contains(&at.y) && depot::in_gully(at) < 0.05
-        {
-            pick(["55565a", "525357", "58595d"])
-        } else if depot::in_gully(at) > 0.1 {
-            pick(["9c7c52", "94754d", "a48458"])
-        } else if depot::YARD.contains(at) {
-            pick(["cbbd9c", "c6b796", "d0c2a2"])
-        } else if (71.0..79.0).contains(&at.x) && (80.0..98.0).contains(&at.y) {
-            pick(["bfa474", "b99e6e", "c4a97a"])
-        } else if normal.y < 0.8 {
-            pick(["a78a5c", "9f8356", "ae9163"])
+        let colours = std::array::from_fn(|i| {
+            let steep = if normals[i].y < 0.8 { &slope } else { &sand };
+            model::shade(corners[i].xz(), whole.unwrap_or(steep))
+        });
+        let stuff = if whole.is_some_and(|w| std::ptr::eq(w, &road)) {
+            Stuff::Road
         } else {
-            pick(["d6bf8f", "d0b988", "dbc596"])
+            Stuff::Ground
         };
-        p.triangle(colour, corners);
+        p.land(stuff, colours, corners, normals);
     }
-    p.build()
+    p
 }
 
 fn show_what_stands(depots: Query<&Depot>, mut parts: Query<(&Shows, &Of, &mut Visibility)>) {
@@ -562,7 +626,7 @@ struct Mark;
 
 #[derive(Resource)]
 struct GuardLook {
-    body: Handle<Mesh>,
+    body: Detail,
     mark: Handle<Mesh>,
     wonders: Handle<StandardMaterial>,
     knows: Handle<StandardMaterial>,
@@ -580,11 +644,7 @@ fn dress_guards(
             .entity(guard)
             .insert(Visibility::default())
             .with_children(|c| {
-                c.spawn((
-                    GuardBody,
-                    Mesh3d(look.body.clone()),
-                    MeshMaterial3d(paint.0.clone()),
-                ));
+                c.spawn((GuardBody, look.body.mesh(), MeshMaterial3d(paint.0.clone())));
                 c.spawn((
                     Mark,
                     Mesh3d(look.mark.clone()),
@@ -671,10 +731,10 @@ fn make_hands(
             ..StandardMaterial::from(model::paint(hex))
         })
     };
-    let mut mark = Part::default();
+    let mut mark = Part::new(false);
     mark.cone("ffffff", 0.02, 0.13, 0.26, 4, Transform::default());
     commands.insert_resource(GuardLook {
-        body: meshes.add(model::guard()),
+        body: Detail::new(&mut meshes, model::guard),
         mark: meshes.add(mark.build()),
         wonders: glow("ffd23c"),
         knows: glow("ff3a24"),
@@ -687,13 +747,13 @@ fn make_hands(
             .insert(Visibility::default())
             .with_children(|c| {
                 for (gun, mesh) in [
-                    (Gun::Auto, model::automatic(true)),
-                    (Gun::Rifle, model::rifle(true)),
-                    (Gun::Pistol, model::pistol()),
+                    (Gun::Auto, model::automatic(true, true)),
+                    (Gun::Rifle, model::rifle(true, true)),
+                    (Gun::Pistol, model::pistol(true)),
                 ] {
                     c.spawn((
                         InHand(gun),
-                        Mesh3d(meshes.add(mesh)),
+                        Mesh3d(meshes.add(mesh.build())),
                         paint.clone(),
                         NotShadowCaster,
                         NotShadowReceiver,
@@ -702,7 +762,7 @@ fn make_hands(
                 }
                 c.spawn((
                     Knife,
-                    Mesh3d(meshes.add(model::knife())),
+                    Mesh3d(meshes.add(model::knife(true).build())),
                     paint.clone(),
                     NotShadowCaster,
                     NotShadowReceiver,
