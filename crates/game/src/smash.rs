@@ -89,8 +89,7 @@ struct Flying {
 fn load(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     let loose =
         LooseKind::ALL.map(|kind| Detail::new(&mut meshes, |fine| scenery::loose(kind, fine)));
-    let mut crop =
-        |wide| CROPS.map(|field| Detail::new(&mut meshes, |f| scenery::crop(field, wide, f)));
+    let mut crop = |wide| CROPS.map(|field| Detail::of(&mut meshes, scenery::crop(field, wide)));
     let (patches, squares) = (crop(PATCH), crop(SQUARE));
     let mut mesh = |part: crate::part::Part| meshes.add(part.build());
     commands.insert_resource(Smashed {
@@ -287,7 +286,7 @@ fn hit(
             let mesh = smashed.bits[loose.kind as usize][i % 2].clone();
             commands.spawn((
                 Mesh3d(mesh),
-                MeshMaterial3d(paint.0.clone()),
+                MeshMaterial3d(paint.plain.clone()),
                 NotShadowCaster,
                 Transform::from_translation(place.translation + out + Vec3::Y * 0.4),
                 Flying {
@@ -328,7 +327,7 @@ fn press(
                 continue;
             }
             smashed.pressed.insert(patch.place, known | under);
-            let paint = MeshMaterial3d(paint.0.clone());
+            let paint = MeshMaterial3d(paint.plain.clone());
             smashed.dress(&mut commands, &paint, entity, patch.place, patch.field);
             smashes.write(Smash {
                 at: at.translation(),

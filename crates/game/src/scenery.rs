@@ -2,7 +2,7 @@
 //! grass, and buildings and other things to see from the road.
 
 use crate::model::{DARK, OLIVE, RED, STEEL};
-use crate::part::{Part, Stuff};
+use crate::part::{Part, Stuff, paint};
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tsb_sim::course::{Plant, random};
@@ -131,12 +131,20 @@ pub fn tuft(colour: Color) -> Part {
     p
 }
 
-/// A square of crops, this wide, with its middle at the foot.
-pub fn crop(field: Field, wide: f32, fine: bool) -> Part {
-    if !fine {
-        return rows(field, wide, (wide / 2.0) as i32, 1.0);
-    }
-    let mut p = Part::new(true);
+/// A square of crops, this wide, with its middle at the foot: up close, from
+/// further off, and as rows, with how close each must be.
+pub fn crop(field: Field, wide: f32) -> Vec<(Part, f32)> {
+    vec![
+        (stalks(field, wide, true), 38.0),
+        (stalks(field, wide, false), 95.0),
+        (rows(field, wide, (wide / 2.0) as i32, 1.0), f32::MAX),
+    ]
+}
+
+/// Every stalk on its own. All of them stand at the same places if they are
+/// plain, and are as tall.
+fn stalks(field: Field, wide: f32, fine: bool) -> Part {
+    let mut p = Part::new(fine);
     let half = wide / 2.0;
     let mut stand = |step: f32, plant: &dyn Fn(&mut Part, Vec3, f32, f32)| {
         let n = (wide / step).round() as i32;
@@ -152,6 +160,45 @@ pub fn crop(field: Field, wide: f32, fine: bool) -> Part {
         }
     };
     match field {
+        Field::Wheat if !fine => stand(1.0, &|p, foot, size, turn| {
+            let side = Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.5;
+            let [low, high] = [foot, foot + Vec3::Y * (1.05 + size * 0.2)];
+            let colour = if size > 0.5 { "d9b24c" } else { "c79d3c" };
+            p.blade(
+                colour,
+                [low - side * 0.5, low + side * 0.5, high + side, high - side],
+            );
+        }),
+        Field::Corn if !fine => stand(0.9, &|p, foot, size, turn| {
+            let tall = 2.2 + size * 0.45;
+            let up = |y: f32| foot + Vec3::Y * y;
+            for (k, y) in [1.0 + size * 0.3, 1.45].into_iter().enumerate() {
+                let a = turn + k as f32 * FRAC_PI_2;
+                let side = Vec3::new(a.cos(), 0.0, a.sin()) * 0.5;
+                // Leaves to both sides, and the stalk above them.
+                let light = paint(CORN_LIGHT[k]);
+                for side in [side, -side] {
+                    let low = (paint(CORN_DARK), up(0.0));
+                    p.shaded([low, (light, up(y) + side), (light, up(tall))]);
+                }
+            }
+            tassel(p, up(tall - 0.1), turn, 1);
+        }),
+        Field::Sunflowers if !fine => stand(1.1, &|p, foot, size, turn| {
+            let tall = 1.6 + size * 0.3;
+            let up = |y: f32| foot + Vec3::Y * y;
+            let side = Vec3::new(turn.cos(), 0.0, turn.sin()) * 0.4;
+            p.blade(
+                "5f8a3a",
+                [up(0.0), up(0.95) + side, up(tall), up(0.95) - side],
+            );
+            let lean = Quat::from_rotation_x(0.35);
+            let on = |x: f32, y: f32| up(tall) + lean * Vec3::new(x, y, 0.0);
+            p.blade(
+                "f0b92c",
+                [on(0.0, -0.36), on(0.36, 0.0), on(0.0, 0.36), on(-0.36, 0.0)],
+            );
+        }),
         Field::Wheat => stand(0.6, &|p, foot, size, turn| {
             let up = Vec3::Y * (1.05 + size * 0.2);
             for (k, colour) in ["d9b24c", "c79d3c"].into_iter().enumerate() {
@@ -165,30 +212,43 @@ pub fn crop(field: Field, wide: f32, fine: bool) -> Part {
             }
         }),
         Field::Corn => stand(0.9, &|p, foot, size, turn| {
-            let tall = 2.3 + size * 0.35;
+            let tall = 2.2 + size * 0.45;
             let up = |y: f32| foot + Vec3::Y * y;
+            let dark = paint(CORN_DARK);
             for k in 0..2 {
                 let a = turn + k as f32 * FRAC_PI_2;
-                let side = Vec3::new(a.cos(), 0.0, a.sin());
-                let thin = side * 0.05;
-                p.blade("6f9440", [foot - thin, foot + thin, up(tall), up(tall)]);
-                for (s, y) in [(1.0, 0.5 + size * 0.3), (-1.0, 0.95)] {
-                    let out = side * s;
-                    let tip = up(y + 0.65) + out * 0.62;
-                    let bent = up(y + 0.35) + out * 0.8;
-                    p.blade(["5f8a3a", "7ba14a"][k], [up(y), bent, tip, up(y + 0.35)]);
-                }
+                let thin = Vec3::new(a.cos(), 0.0, a.sin()) * 0.04;
+                let light = paint(CORN_LIGHT[1]);
+                p.shaded([(dark, foot - thin), (dark, foot + thin), (light, up(tall))]);
             }
-            let side = Vec3::X * 0.09;
+            // The leaves take turns on both sides, rise, and hang over.
+            const LEAVES: i32 = 7;
+            for k in 0..LEAVES {
+                let on = k as f32 / (LEAVES - 1) as f32;
+                let a = turn + k as f32 * PI + (size * 7.0 + k as f32 * 1.9).sin() * 0.7;
+                let out = Vec3::new(a.cos(), 0.0, a.sin());
+                let wide = Vec3::new(-out.z, 0.0, out.x) * 0.075;
+                let y = 0.35 + on * (tall - 0.75);
+                let long = 0.75 - 0.3 * (on - 0.45).abs();
+                let bend = up(y + 0.32) + out * long * 0.55;
+                let tip = up(y + 0.32 - 0.38 * (1.0 - on * 0.6)) + out * long;
+                let light = paint(CORN_LIGHT[k as usize % 2]);
+                let start = dark.mix(&light, on * 0.6);
+                p.shaded([(start, up(y)), (light, bend + wide), (light, bend - wide)]);
+                p.shaded([(light, bend + wide), (light, tip), (light, bend - wide)]);
+            }
+            let out = Vec3::new(turn.sin(), 0.0, turn.cos());
+            let cob = |y: f32, x: f32| up(1.05 + size * 0.3 + y) + out * x;
             p.blade(
-                "d6bd6a",
+                "a9b45c",
                 [
-                    up(tall - 0.1),
-                    up(tall + 0.05) + side,
-                    up(tall + 0.35),
-                    up(tall + 0.05) - side,
+                    cob(0.0, 0.03),
+                    cob(0.12, 0.16),
+                    cob(0.34, 0.15),
+                    cob(0.2, 0.05),
                 ],
             );
+            tassel(p, up(tall - 0.12), turn, 3);
         }),
         Field::Sunflowers => stand(1.1, &|p, foot, size, turn| {
             let tall = 1.6 + size * 0.3;
@@ -222,13 +282,35 @@ pub fn crop(field: Field, wide: f32, fine: bool) -> Part {
     p
 }
 
+const CORN_DARK: &str = "3c5f2a";
+const CORN_LIGHT: [&str; 2] = ["5a8536", "6f9742"];
+
+/// What stands on top of corn.
+fn tassel(p: &mut Part, foot: Vec3, turn: f32, count: i32) {
+    let straw = paint("cdb469");
+    for k in 0..count {
+        let a = turn + k as f32 * TAU / 3.0;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let (lean, thin) = if count == 1 {
+            (0.0, 0.08)
+        } else {
+            (0.16, 0.035)
+        };
+        let top = foot + Vec3::Y * 0.46 + out * lean;
+        let side = Vec3::new(-out.z, 0.0, out.x) * thin;
+        let middle = foot.lerp(top, 0.55);
+        p.shaded([(straw, foot), (straw, middle + side), (straw, top)]);
+        p.shaded([(straw, foot), (straw, top), (straw, middle - side)]);
+    }
+}
+
 /// The same from further off: a few ragged rows, both ways.
 pub fn rows(field: Field, wide: f32, count: i32, long: f32) -> Part {
     let mut p = Part::new(false);
-    let (tall, colours) = match field {
-        Field::Wheat => (1.0, ["d2aa48", "c79d3c"]),
-        Field::Corn => (2.4, ["6f9440", "5f8a3a"]),
-        Field::Sunflowers => (1.75, ["dcae34", "6f8f3f"]),
+    let (tall, low, colours) = match field {
+        Field::Wheat => (1.0, "b98f38", ["d2aa48", "c79d3c"]),
+        Field::Corn => (2.2, CORN_DARK, CORN_LIGHT),
+        Field::Sunflowers => (1.75, "5f8a3a", ["dcae34", "6f8f3f"]),
         _ => return p,
     };
     let half = wide / 2.0;
@@ -244,15 +326,21 @@ pub fn rows(field: Field, wide: f32, count: i32, long: f32) -> Part {
                     true => Vec3::new(z, y, x),
                 };
                 let (from, to) = (j as f32 * long - half, (j + 1) as f32 * long - half);
-                p.blade(
-                    colours[(i + j) as usize % 2],
-                    [
-                        place(from, -0.3),
-                        place(to, -0.3),
-                        place(to, up(j + 1)),
-                        place(from, up(j)),
-                    ],
-                );
+                let colour = colours[(i + j) as usize % 2];
+                let (light, dark) = (paint(colour), paint(low));
+                let [a, b] = [(dark, place(from, -0.3)), (dark, place(to, -0.3))];
+                let [c, d] = [(light, place(to, up(j + 1))), (light, place(from, up(j)))];
+                p.shaded([a, b, c]).shaded([a, c, d]);
+                if field == Field::Corn {
+                    let middle = (from + to) / 2.0;
+                    let y = (up(j) + up(j + 1)) / 2.0;
+                    let thin = long * 0.17;
+                    let foot = [
+                        place(middle - thin, y - 0.06),
+                        place(middle + thin, y - 0.06),
+                    ];
+                    p.spike(paint("cdb469"), [foot[0], foot[1], place(middle, y + 0.42)]);
+                }
             }
         }
     }

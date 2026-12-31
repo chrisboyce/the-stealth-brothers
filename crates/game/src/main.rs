@@ -7,6 +7,7 @@ mod bot;
 mod cars;
 mod depot;
 mod detail;
+mod fade;
 mod figure;
 mod highway;
 mod hud;
@@ -101,7 +102,7 @@ fn main() -> AppExit {
         .add_plugins(tsb_sim::SimPlugin)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins((
-            (surface::plugin, detail::plugin, scene::plugin),
+            (surface::plugin, detail::plugin, fade::plugin, scene::plugin),
             player::plugin,
             cars::plugin,
             depot::plugin,

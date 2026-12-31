@@ -7,7 +7,9 @@ import bevy_pbr::render::{
     mesh_functions,
     mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{
+        apply_pbr_lighting, main_pass_post_lighting_processing,
+    },
     view_transformations::position_world_to_clip,
 };
 
@@ -326,8 +328,31 @@ fn worn(stuff: i32, color: vec3<f32>, place: vec4<f32>, size: vec4<f32>, up: f32
     return Surface(C, rough, metal, height);
 }
 
+/// Leaves out some of the pixels, in a pattern of four by four. A thing that
+/// comes (above 0) and the one that goes (below 0) fill each other's gaps.
+/// Bevy has the same for its visibility ranges, but only with those on.
+@if(FADES)
+fn leave_out(at: vec4<f32>, dither: i32) {
+    if dither <= -16 || dither >= 16 {
+        discard;
+    }
+    let p = vec2<u32>(floor(at.xy)) % 4u;
+    let rows = vec4<u32>(0x0a020800u, 0x060e040cu, 0x09010b03u, 0x050d070fu);
+    let threshold = i32((rows[p.y] >> (p.x * 8u)) & 0xffu);
+    if (dither >= 0 && dither + threshold >= 16) || (dither < 0 && 1 + dither + threshold <= 0) {
+        discard;
+    }
+}
+
 @fragment
 fn fragment(in: Between, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // See `fade.rs`.
+    @if(FADES) {
+        let tag = i32(mesh_functions::get_tag(in.instance));
+        if tag != 0 {
+            leave_out(in.position, tag - 32);
+        }
+    }
     var v: VertexOutput;
     v.position = in.position;
     v.world_position = in.world;

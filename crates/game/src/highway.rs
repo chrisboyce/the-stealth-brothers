@@ -3,6 +3,7 @@
 
 use crate::depot::{Bare, DepotFace};
 use crate::detail::{Detail, Eye};
+use crate::fade::{Fade, FadeAll};
 use crate::model::{self, Part, Stuff};
 use crate::scenery;
 use crate::smash::Smashed;
@@ -138,7 +139,7 @@ fn tend_gardens(
         let is = garden
             .each
             .iter()
-            .any(|(_, at)| eye.is_close(place.transform_point(at.translation), 3.0, was));
+            .any(|(_, at)| eye.is_close(place.transform_point(at.translation), 8.0, was));
         if is == was {
             continue;
         }
@@ -153,10 +154,11 @@ fn tend_gardens(
             commands.entity(entity).despawn();
         }
         if is {
-            let paint = MeshMaterial3d(paint.0.clone());
+            let paint = MeshMaterial3d(paint.plain.clone());
             for (plant, at) in &garden.each {
                 let look = &models.plants[*plant as usize];
-                let mut entity = commands.spawn((look.mesh(), paint.clone(), *at, ChildOf(tile)));
+                let mut entity =
+                    commands.spawn((look.mesh_in_place(), paint.clone(), *at, ChildOf(tile)));
                 if !garden.shadows || *plant == Plant::Bush {
                     entity.insert(NotShadowCaster);
                 }
@@ -269,17 +271,21 @@ fn draw_land(
         };
         room -= 1;
         state.making = None;
-        if let Some((_, old)) = state.shown.take() {
-            commands.entity(old).despawn();
+        let old = state.shown.take().map(|s| s.1);
+        if let Some(old) = old {
+            commands.entity(old).insert(FadeAll(Fade::OUT));
         }
         let x = origin.local(f64::from(tile.x) * f64::from(TILE));
-        let paint = MeshMaterial3d(paint.0.clone());
+        let paint = MeshMaterial3d(paint.plain.clone());
         let entity = commands
             .spawn((
                 Transform::from_xyz(x, 0.0, tile.y as f32 * TILE),
                 Visibility::default(),
             ))
             .id();
+        if old.is_some() {
+            commands.entity(entity).insert(FadeAll(Fade::IN));
+        }
         let mut part = |mesh: Option<Mesh>, shadow: bool| {
             let mesh = Mesh3d(meshes.add(mesh?));
             let mut part = commands.spawn((mesh, paint.clone(), ChildOf(entity)));

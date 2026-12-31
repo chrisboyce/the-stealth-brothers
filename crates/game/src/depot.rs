@@ -243,7 +243,7 @@ fn draw_depots(
         let Some(site) = site.filter(|s| s.distance(at) < SEEN && !there.contains(&k)) else {
             continue;
         };
-        let paint = MeshMaterial3d(paint.0.clone());
+        let paint = MeshMaterial3d(paint.plain.clone());
         let (land, shape) = (land.0.clone(), look.shape.clone());
         let ground = AsyncComputeTaskPool::get().spawn(async move {
             let mut ground = depot_ground(&land, k, &shape);
@@ -282,7 +282,7 @@ fn lay_ground(
     for (depot, mut ground) in &mut depots {
         if let Some(mesh) = block_on(future::poll_once(&mut ground.0)) {
             let mesh = Mesh3d(meshes.add(mesh));
-            let paint = MeshMaterial3d(paint.0.clone());
+            let paint = MeshMaterial3d(paint.plain.clone());
             commands.spawn((mesh, paint, NotShadowCaster, ChildOf(depot)));
             commands.entity(depot).remove::<Ground>();
         }
@@ -695,7 +695,11 @@ fn dress_guards(
             .entity(guard)
             .insert(Visibility::default())
             .with_children(|c| {
-                c.spawn((GuardBody, look.body.mesh(), MeshMaterial3d(paint.0.clone())));
+                c.spawn((
+                    GuardBody,
+                    look.body.mesh(),
+                    MeshMaterial3d(paint.plain.clone()),
+                ));
                 c.spawn((
                     Mark,
                     Mesh3d(look.mark.clone()),
@@ -791,7 +795,7 @@ fn make_hands(
         knows: glow("ff3a24"),
         runs: glow("ff8a1e"),
     });
-    let paint = MeshMaterial3d(paint.0.clone());
+    let paint = MeshMaterial3d(paint.plain.clone());
     for camera in &cameras {
         commands
             .entity(camera)

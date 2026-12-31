@@ -90,7 +90,7 @@ fn setup(
         NoFrustumCulling,
     ));
 
-    let paint = MeshMaterial3d(paint.0.clone());
+    let paint = MeshMaterial3d(paint.plain.clone());
     commands.spawn((
         Mesh3d(meshes.add(model::ground().build())),
         paint.clone(),

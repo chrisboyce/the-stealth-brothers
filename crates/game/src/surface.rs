@@ -16,9 +16,13 @@ use bevy::shader::ShaderRef;
 
 pub type Surface = ExtendedMaterial<StandardMaterial, Wear>;
 
-/// The one material that takes its colours from the models.
+/// The one material that takes its colours from the models, and the same for
+/// what comes or goes ([`crate::fade`]). That one costs more to draw.
 #[derive(Resource, Clone)]
-pub struct Paint(pub Handle<Surface>);
+pub struct Paint {
+    pub plain: Handle<Surface>,
+    pub fading: Handle<Surface>,
+}
 
 /// Where a corner is on its own solid, from its middle, and how high above the
 /// model's foot.
@@ -38,10 +42,23 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(Fades)]
 pub struct Wear {
     #[texture(100)]
     #[sampler(101)]
     noise: Handle<Image>,
+    fades: bool,
+}
+
+/// Whether the pixels to draw depend on the mesh's tag.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fades(bool);
+
+impl From<&Wear> for Fades {
+    fn from(wear: &Wear) -> Self {
+        Self(wear.fades)
+    }
 }
 
 impl MaterialExtension for Wear {
@@ -57,8 +74,13 @@ impl MaterialExtension for Wear {
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.0
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("FADES".into());
+        }
         // Shadows are drawn by Bevy's own shader.
         let defs = &descriptor.vertex.shader_defs;
         if !defs.contains(&"PREPASS_PIPELINE".into()) {
@@ -81,10 +103,16 @@ fn make_paint(
     mut materials: ResMut<Assets<Surface>>,
 ) {
     let noise = images.add(noise_picture());
-    commands.insert_resource(Paint(materials.add(Surface {
-        base: StandardMaterial::default(),
-        extension: Wear { noise },
-    })));
+    let [plain, fading] = [false, true].map(|fades| {
+        materials.add(Surface {
+            base: StandardMaterial::default(),
+            extension: Wear {
+                noise: noise.clone(),
+                fades,
+            },
+        })
+    });
+    commands.insert_resource(Paint { plain, fading });
 }
 
 /// Pixels across the noise picture.

@@ -4,7 +4,7 @@
 //! how long the frames took, which on a Deck hints at how the game will run.
 
 use crate::player::{FirstPerson, GoTo, Options, Place};
-use crate::{cars, depot, detail, highway, hud, menu, perf, player, scene, surface, update};
+use crate::{cars, depot, detail, fade, highway, hud, menu, perf, player, scene, surface, update};
 use avian3d::prelude::{LinearVelocity, Position, Rotation};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::camera::RenderTarget;
@@ -35,7 +35,7 @@ use tsb_sim::{
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 86] = [
+const SCRIPT: [(u32, &str, Scene); 88] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -198,6 +198,9 @@ const SCRIPT: [(u32, &str, Scene); 86] = [
     (7800, "smash-2-bales", Scene::Smash(Some(LooseKind::Bale))),
     (7900, "smash-3-stand", Scene::Smash(Some(LooseKind::Stand))),
     (8000, "smash-4-logs", Scene::Smash(Some(LooseKind::Log))),
+    // Over the corn, from this far before it, and halfway into a change.
+    (8020, "smash-5-field-a", Scene::Corn(12.0)),
+    (8050, "smash-5-field-b", Scene::Corn(60.0)),
     // What strangers drive: from close by, and out of the driver's seat.
     (8060, "traffic-1-pickup-a", Scene::Vehicle(5, Side::Front)),
     (8092, "traffic-1-pickup-b", Scene::Vehicle(5, Side::Seat)),
@@ -261,6 +264,7 @@ enum Scene {
     Base(Biome, usize),
     /// A car through one of these, or through corn.
     Smash(Option<LooseKind>),
+    Corn(f32),
     /// Something with a stranger in it, that stands on the road.
     Vehicle(u8, Side),
 }
@@ -421,7 +425,7 @@ pub fn run(folder: &str, from: &str) -> AppExit {
     .add_plugins((
         NetPlugin(tsb_net::Options::new(None)),
         SimPlugin,
-        (surface::plugin, detail::plugin, scene::plugin),
+        (surface::plugin, detail::plugin, fade::plugin, scene::plugin),
         player::plugin,
         cars::plugin,
         depot::plugin,
@@ -639,6 +643,20 @@ fn act(
                         Rotation(Transform::default().looking_to(way, Vec3::Y).rotation),
                         LinearVelocity(way * SPEED),
                     ));
+                }
+            }
+            None
+        }
+        Scene::Corn(far) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            if let Some((along, z)) = first_of(&land, None) {
+                // Moves until the end, so that something always changes.
+                let along = along - f64::from(*far + (*due - frame).min(30) as f32 * 0.5);
+                let from = land.on_ground(along, z, &origin) + Vec3::Y * 3.0;
+                for mut fp in &mut players {
+                    fp.put(from, from + Vec3::new(20.0, -1.5, 6.0));
                 }
             }
             None

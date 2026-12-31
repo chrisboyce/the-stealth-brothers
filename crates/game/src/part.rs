@@ -460,11 +460,18 @@ impl Part {
 
     /// The same with three corners.
     pub fn spike(&mut self, colour: Color, corners: [Vec3; 3]) -> &mut Self {
+        self.shaded(corners.map(|at| (colour, at)))
+    }
+
+    /// The same with a colour for each corner.
+    pub fn shaded(&mut self, corners: [(Color, Vec3); 3]) -> &mut Self {
         let [a, b, c] = corners;
-        let out = (b - a).cross(c - a).normalize_or_zero() * 0.3;
+        let out = (b.1 - a.1).cross(c.1 - a.1).normalize_or_zero() * 0.3;
         for (way, corners) in [(out, [a, b, c]), (-out, [a, c, b])] {
             let normal = (way + Vec3::Y).normalize();
-            self.land(Stuff::Leaf, [colour; 3], corners, [normal; 3]);
+            let colours = corners.map(|corner| corner.0);
+            let places = corners.map(|corner| corner.1);
+            self.land(Stuff::Leaf, colours, places, [normal; 3]);
         }
         self
     }

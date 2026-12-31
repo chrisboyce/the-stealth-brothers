@@ -199,7 +199,7 @@ fn dress_cars(
     paint: Res<Paint>,
     new: Query<(Entity, &Car), Added<Wheels>>,
 ) {
-    let paint = MeshMaterial3d(paint.0.clone());
+    let paint = MeshMaterial3d(paint.plain.clone());
     let ground = Vec3::NEG_Y * RIDE_HEIGHT;
     for (entity, car) in &new {
         let ride = car.ride();
@@ -322,7 +322,7 @@ fn dress_players(
                     c.spawn((
                         Figure { seated },
                         Detail::new(&mut meshes, |f| model::person(vest, seated, f)).mesh(),
-                        MeshMaterial3d(paint.0.clone()),
+                        MeshMaterial3d(paint.plain.clone()),
                         Visibility::Hidden,
                     ));
                 }
@@ -432,7 +432,7 @@ fn seat_strangers(
             let door = doors[usize::from(off(&doors[1]) > off(&doors[0]))];
             let (along, z) = (origin.along(door.x), door.z);
             let feet = land.on_ground(along, z, &origin);
-            let paint = MeshMaterial3d(paint.0.clone());
+            let paint = MeshMaterial3d(paint.plain.clone());
             let [_, body, leg] = &look.strangers[usize::from(car.id) % CLOTHES.len()];
             commands
                 .spawn((
