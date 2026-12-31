@@ -33,7 +33,7 @@ pub enum Stuff {
 }
 
 /// Colours that say what something is made of. Any other is paint.
-const KNOWN: [(&str, Stuff); 18] = [
+const KNOWN: [(&str, Stuff); 19] = [
     ("2f3436", Stuff::Metal),
     ("3a3d3c", Stuff::Metal),
     ("646b69", Stuff::Metal),
@@ -49,6 +49,7 @@ const KNOWN: [(&str, Stuff); 18] = [
     ("4a3626", Stuff::Rubber),
     ("c99873", Stuff::Skin),
     ("a8705a", Stuff::Skin),
+    ("2b3a42", Stuff::Glass),
     ("fff1c2", Stuff::Lamp),
     ("7a7a58", Stuff::Cloth),
     ("66664a", Stuff::Cloth),

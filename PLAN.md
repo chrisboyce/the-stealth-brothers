@@ -396,8 +396,14 @@ How it works:
 ### M5b: Close-up look
 Chosen by Chris (option "A"), after the highway is proven on the Decks and before M6: surface detail and rounder models, for things seen from close by.
 
-- [ ] The new look is in the game
-- [ ] Frame times measured on both Decks, at the depot and at top speed on the highway
+How it works:
+
+- One shader (`surface.wesl`) draws every model: paint chips, rust, wood grain, camouflage and sand, at the half wear Chris chose. A model says what each piece is made of. The pattern comes from one small picture made at the start.
+- Things have a plain and a rounder model (`detail.rs`). The rounder one shows when a thing looks big enough, about 22 m away by eye and further through the scope.
+- Not in yet, from the same browser demo: contact shading, sky light, marks, clutter, air.
+
+- [x] The new look is in the game
+- [x] Frame times measured on both Decks, at the depot and at top speed on the highway. On 2026-12-30, with `--pictures`, CDeck and ODeck, middle frame: depot 4.7 and 4.7 ms before, 5.0 and 5.1 after; highway 4.2 and 4.3 before, 4.9 and 5.1 after. 95% are under 8.5 ms at the depot and 6.5 on the highway; a 60 fps frame has 16.7
 - [ ] Chris likes it on the Deck
 
 ### M6: Variety
