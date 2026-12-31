@@ -380,8 +380,8 @@ Checks:
 
 - [x] Roads that split and rejoin are generated ahead and removed behind, the same on both Decks (proven by tests on `fun-time`: both players build the same land from the map number)
 - [x] The depot stands along such a road, on its own land, with all its ways in (`depot_tests.rs`, on both sides of the road)
-- [ ] It runs smoothly at top speed on both Decks (Chris). Try this early, with plain ground: it is the biggest risk. Measured on 2026-12-30 with `--pictures DIR highway` on both Decks: 4.2 and 4.4 ms a frame, 99% under 6 ms, a few single frames of 20 to 40 ms
-- [ ] **[2 Decks]** Driving far apart, and turning back, both work
+- [ ] It runs smoothly at top speed on both Decks (Chris). Try this early, with plain ground: it is the biggest risk. Measured on 2026-12-30 with `--pictures DIR highway` on both Decks: 4.2 and 4.4 ms a frame, 99% under 6 ms, a few single frames of 20 to 40 ms. Chris saw no stutters on 2026-12-30, with ODeck in the gun seat; ODeck's own frame times will be in its log from the next build on
+- [ ] **[2 Decks]** Driving far apart, and turning back, both work (a test has two players 7 km apart who meet again and share a car; Chris drove away "a bit" but has not met up again yet)
 
 How it works:
 

@@ -329,4 +329,24 @@ fn two_players_can_be_at_different_bases() {
         two.step();
     }
     two.until(|t| (0..2).all(|i| t.bases(i).len() == 1 && t.bases(i)[0].0 == first));
+    // They see each other where they are, and can share a car.
+    let apart = [places[0], places[0] + 5.0];
+    two.until(|t| {
+        (0..2).all(|i| {
+            let there = t.friend(i);
+            there.is_some_and(|f| (f.0 - apart[1 - i]).abs() < 0.1)
+        })
+    });
+    let origins = [0, 1].map(|i| two.app(i).world().resource::<Origin>().0);
+    assert!((origins[1] - origins[0]).abs() < 2, "{origins:?}");
+    let jeep = |t: &mut Two, i: usize| {
+        let cars = t.cars(i);
+        cars.iter()
+            .find(|c| c.0.look == depot::JEEP)
+            .map(|c| c.0.id)
+    };
+    two.until(|t| jeep(t, 0).is_some() && jeep(t, 0) == jeep(t, 1));
+    let car = jeep(&mut two, 0).unwrap();
+    two.take(0, car, Seat::Driver);
+    two.take(1, car, Seat::Gunner);
 }
