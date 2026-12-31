@@ -1,5 +1,5 @@
-//! The fuel depot as seen: its land, buildings and guards, made of plain
-//! blocks for now, and the local player's hands and guns.
+//! The bases as seen: their land, buildings and guards, made of plain blocks
+//! for now, and the local player's hands and guns.
 
 use crate::cars::Shake;
 use crate::detail::Detail;
@@ -15,15 +15,17 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tsb_net::{LocalPlayer, Origin};
+use tsb_sim::base::{Base, BaseKind, Kind, Of, place};
 use tsb_sim::biome::{BIOMES, Biome};
+use tsb_sim::checkpoint;
 use tsb_sim::course::{Plant, random};
-use tsb_sim::depot::{self, Depot, Kind, Of};
+use tsb_sim::depot;
 use tsb_sim::fight::{Arms, Gun, Life, Slash};
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::land::{SECTION, split};
 use tsb_sim::{Fired, Land, MySeat};
 
-/// A depot is drawn when it is this close. The fog hides the rest.
+/// A base is drawn when it is this close. The fog hides the rest.
 const SEEN: f32 = 480.0;
 const SEEN_KEEP: f32 = 560.0;
 
@@ -34,9 +36,10 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                draw_depots,
+                draw_bases,
                 lay_ground,
                 show_what_stands,
+                lift_arms,
                 dress_guards,
                 pose_guards,
             )
@@ -52,25 +55,39 @@ struct Shows {
     broken: bool,
 }
 
-/// All depots look the same, but for the land they are on.
+/// The arm of a barrier, which turns around its foot.
+#[derive(Component)]
+struct Arm {
+    section: i32,
+    gate: u8,
+    /// How far it is up, from 0 to 1.
+    up: f32,
+}
+
+/// In the order of the kinds.
 #[derive(Resource)]
-struct DepotLook {
-    shape: Arc<[DepotFace]>,
+struct Looks([BaseLook; BaseKind::ALL.len()]);
+
+/// All bases of a kind look the same, but for the land they are on.
+struct BaseLook {
+    /// Of its own ground, if it has that.
+    shape: Option<Arc<[DepotFace]>>,
     /// What always stands, with whether it casts a shadow.
     always: Vec<(Detail, bool)>,
     /// The same for what grows there, by biome.
     plants: [Vec<(Detail, bool)>; BIOMES.len()],
     parts: Vec<(Shows, Detail)>,
+    arms: Vec<Detail>,
 }
 
 type Pieces = BTreeMap<(i32, i32), [Part; 2]>;
 
-/// The depot is drawn in pieces this big, so that only the close ones are fine.
+/// A base is drawn in pieces this big, so that only the close ones are fine.
 const PIECE: f32 = 24.0;
 
 /// What always stands, or what grows there in a biome, by piece: with a shadow,
 /// and without.
-fn standing(plants: Option<Biome>, fine: bool) -> Pieces {
+fn standing(kind: BaseKind, plants: Option<Biome>, fine: bool) -> Pieces {
     let mut pieces = BTreeMap::new();
     let mut piece = |at: Vec3, shadow: bool, make: &dyn Fn(&mut Part)| {
         let [x, z] = (at.xz() / PIECE).floor().as_ivec2().to_array();
@@ -80,6 +97,9 @@ fn standing(plants: Option<Biome>, fine: bool) -> Pieces {
         make(&mut both[usize::from(!shadow)]);
     };
     if let Some(biome) = plants {
+        if kind != BaseKind::Depot {
+            return pieces;
+        }
         let models = Plant::ALL.map(|plant| scenery::plant(plant, fine));
         for (plant, at) in depot::plants(biome) {
             piece(at.translation, plant != Plant::Bush, &|p| {
@@ -88,54 +108,89 @@ fn standing(plants: Option<Biome>, fine: bool) -> Pieces {
         }
         return pieces;
     }
-    let bank = depot::bank();
-    piece(bank.at.translation, true, &|p| {
-        p.add(&model::dirt_bank(&bank), bank.at);
-    });
-    for solid in depot::solids().iter().filter(|s| !breaks(s.kind)) {
+    match kind {
+        BaseKind::Depot => {
+            let bank = depot::bank();
+            piece(bank.at.translation, true, &|p| {
+                p.add(&model::dirt_bank(&bank), bank.at);
+            });
+            piece(place(SIGN, 0.0), true, &sign);
+        }
+        BaseKind::Checkpoint => {
+            for gate in 0..2 {
+                piece(pivot(gate), true, &|p| barrier_foot(p, gate));
+            }
+        }
+    }
+    for solid in kind.plan().solids.iter().filter(|s| !breaks(s.kind)) {
         piece(solid.at, true, &|p| {
             build(p, solid.kind, solid.at, solid.size);
         });
     }
-    piece(depot::place(SIGN, 0.0), true, &sign);
     pieces
 }
 
 /// Whether it can be broken, and so needs a mesh of its own.
 fn breaks(kind: Kind) -> bool {
-    matches!(kind, Kind::Gate | Kind::Tank(_) | Kind::Tower)
+    matches!(
+        kind,
+        Kind::Gate(_) | Kind::Bar(_) | Kind::Tank(_) | Kind::Tower
+    )
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    let looks = BaseKind::ALL.map(|kind| look_of(kind, &mut meshes));
+    commands.insert_resource(Looks(looks));
+}
+
+fn look_of(base: BaseKind, meshes: &mut Assets<Mesh>) -> BaseLook {
     let mut always = |plants: Option<Biome>| {
-        let (plain, fine) = (standing(plants, false), standing(plants, true));
+        let (plain, fine) = (standing(base, plants, false), standing(base, plants, true));
         let mut out = Vec::new();
         for (place, both) in &plain {
             for (i, part) in both.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
                 let pick = |f: bool| if f { &fine[place][i] } else { part }.clone();
-                out.push((Detail::new(&mut meshes, pick), i == 0));
+                out.push((Detail::new(meshes, pick), i == 0));
             }
         }
         out
     };
-    let mut look = DepotLook {
-        shape: shape().into(),
+    let mut look = BaseLook {
+        shape: (base == BaseKind::Depot).then(|| shape().into()),
         always: always(None),
         plants: BIOMES.map(|biome| always(Some(biome))),
         parts: Vec::new(),
+        arms: Vec::new(),
     };
     let mut show = |kind, broken, make: &dyn Fn(&mut Part)| {
-        let detail = Detail::new(&mut meshes, |fine| {
+        let detail = Detail::new(meshes, |fine| {
             let mut part = Part::new(fine);
             make(&mut part);
             part
         });
         look.parts.push((Shows { kind, broken }, detail));
     };
-    for solid in depot::solids().iter().filter(|s| breaks(s.kind)) {
+    let arms = |s: &&tsb_sim::base::Solid| matches!(s.kind, Kind::Bar(_));
+    let solids = &base.plan().solids;
+    for solid in solids.iter().filter(|s| breaks(s.kind) && !arms(s)) {
         show(solid.kind, false, &|p| {
             build(p, solid.kind, solid.at, solid.size)
         });
+    }
+    if base == BaseKind::Checkpoint {
+        for gate in 0..2 {
+            show(Kind::Bar(gate), true, &|p| snapped(p, gate));
+        }
+        look.arms = (0..2)
+            .map(|gate| {
+                Detail::new(meshes, |fine| {
+                    let mut part = Part::new(fine);
+                    arm(&mut part, gate);
+                    part
+                })
+            })
+            .collect();
+        return look;
     }
     show(Kind::Tower, false, &ladder);
     // What is left of things.
@@ -143,12 +198,91 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     for i in 0..depot::TANKS.len() {
         show(Kind::Tank(i as u8), true, &|p| wreck(p, i));
     }
-    show(Kind::Gate, true, &bent);
-    commands.insert_resource(look);
+    show(Kind::Gate(0), true, &bent);
+    look
+}
+
+/// How far a barrier's arm reaches from its foot.
+const ARM: f32 = 5.85;
+const ARM_UP: f32 = 0.95;
+
+/// What a barrier's arm turns around, on the outer side of its lane, and which
+/// way from there the arm lies: 1 for +Z.
+fn pivot(gate: u8) -> Vec3 {
+    let s = if gate == 0 { -1.0 } else { 1.0 };
+    place(Vec2::new(s * checkpoint::BAR, s * 6.35), ARM_UP)
+}
+
+fn arm_way(gate: u8) -> f32 {
+    -pivot(gate).z.signum()
+}
+
+fn barrier_foot(p: &mut Part, gate: u8) {
+    let foot = pivot(gate).with_y(0.0);
+    let s = arm_way(gate);
+    // Beside the arm, along the road.
+    p.block(DARK, Vec3::new(0.34, 1.25, 0.34), on(foot, 0.3, 0.6, 0.0));
+    p.block(YELLOW, Vec3::new(0.4, 0.14, 0.4), on(foot, 0.3, 1.26, 0.0));
+    p.cone(RED, 0.09, 0.07, 0.2, 8, on(foot, 0.3, 1.42, 0.0));
+    let slab = Vec3::new(1.3, 0.16, 1.2);
+    p.block(("b7b3a6", Stuff::Concrete), slab, on(foot, 0.1, 0.06, 0.0));
+    // Where the other end rests.
+    let rest = on(foot, 0.0, 0.42, s * (ARM + 0.1));
+    p.block(DARK, Vec3::new(0.1, 0.9, 0.1), rest);
+}
+
+/// Red and white, around what it turns about.
+fn arm(p: &mut Part, gate: u8) {
+    let s = arm_way(gate);
+    let n = 9;
+    let long = ARM / n as f32;
+    for i in 0..n {
+        let colour = [RED, WHITE][i % 2];
+        let middle = on(Vec3::ZERO, 0.0, 0.0, s * (i as f32 + 0.5) * long);
+        p.block(colour, Vec3::new(0.1, 0.17, long), middle);
+    }
+    for i in 0..6 {
+        let z = s * (0.8 + i as f32 * 0.85);
+        p.bar(STEEL, [0.0, -0.05, z], [0.0, -0.6, z], 0.018);
+    }
+    let low = |z: f32| [0.0, -0.6, s * z];
+    p.bar(STEEL, low(0.8), low(0.8 + 5.0 * 0.85), 0.018);
+    p.block(
+        DARK,
+        Vec3::new(0.3, 0.4, 0.55),
+        on(Vec3::ZERO, 0.0, 0.0, -s * 0.5),
+    );
+}
+
+/// What is left of it after a car.
+fn snapped(p: &mut Part, gate: u8) {
+    let at = pivot(gate);
+    let s = arm_way(gate);
+    let turn = Quat::from_euler(EulerRot::YXZ, 0.35, s * 0.3, 0.0);
+    let stump = Transform::from_translation(at).with_rotation(turn);
+    for i in 0..2 {
+        let colour = [RED, WHITE][i % 2];
+        let piece = stump * Transform::from_xyz(0.0, 0.0, s * (i as f32 + 0.5) * 0.62);
+        p.block(colour, Vec3::new(0.1, 0.17, 0.62), piece);
+    }
+    // The way the cars go that come to it.
+    let ahead = if gate == 0 { 1.0 } else { -1.0 };
+    for i in 0..5 {
+        let r = |salt| random(i, i32::from(gate), salt);
+        let lies = Vec3::new(
+            at.x + ahead * (2.0 + 9.0 * r(1)),
+            0.16,
+            at.z + s * (0.4 - 1.6 * r(2)),
+        );
+        let turn = Quat::from_rotation_y(r(3) * 6.0);
+        let lies = Transform::from_translation(lies).with_rotation(turn);
+        let colour = [RED, WHITE][i as usize % 2];
+        p.block(colour, Vec3::new(0.1, 0.12, 0.4 + r(4)), lies);
+    }
 }
 
 fn ladder(ladder: &mut Part) {
-    let foot = depot::place(depot::TOWER, 0.0);
+    let foot = place(depot::TOWER, 0.0);
     let (x, z) = (foot.x, foot.z);
     for s in [-0.3, 0.3] {
         ladder.bar(DARK, [x + s, 0.0, z - 2.6], [x + s, 5.8, z - 2.6], 0.04);
@@ -176,7 +310,7 @@ fn ladder(ladder: &mut Part) {
 }
 
 fn fallen(fallen: &mut Part) {
-    let foot = depot::place(depot::TOWER, 0.0);
+    let foot = place(depot::TOWER, 0.0);
     let (x, z) = (foot.x, foot.z);
     for i in 0..9 {
         let r = |salt| random(i, 5, salt);
@@ -191,7 +325,7 @@ fn fallen(fallen: &mut Part) {
 }
 
 fn wreck(wreck: &mut Part, i: usize) {
-    let p = depot::place(depot::TANKS[i], 0.0);
+    let p = place(depot::TANKS[i], 0.0);
     let flat = Transform::from_translation(p + Vec3::Y * 0.04);
     wreck.cone(("35302b", Stuff::Stone), 5.5, 5.5, 0.08, 14, flat);
     for k in 0..9 {
@@ -207,16 +341,16 @@ fn wreck(wreck: &mut Part, i: usize) {
 
 fn bent(bent: &mut Part) {
     for s in [-1.0, 1.0] {
-        let at = Transform::from_translation(depot::place(Vec2::new(75.0 + s * 4.9, 100.5), 0.75))
+        let at = Transform::from_translation(place(Vec2::new(75.0 + s * 4.9, 100.5), 0.75))
             .with_rotation(Quat::from_euler(EulerRot::YXZ, s * 1.2, 0.9, 0.0));
         bent.block(RED, Vec3::new(0.12, 2.0, 0.12), at);
         bent.block(STEEL, Vec3::new(3.4, 0.1, 0.1), at);
     }
 }
 
-fn draw_depots(
+fn draw_bases(
     mut commands: Commands,
-    look: Res<DepotLook>,
+    looks: Res<Looks>,
     paint: Res<Paint>,
     land: Res<Land>,
     origin: Res<Origin>,
@@ -244,31 +378,45 @@ fn draw_depots(
             continue;
         };
         let paint = MeshMaterial3d(paint.plain.clone());
-        let (land, shape) = (land.0.clone(), look.shape.clone());
-        let ground = AsyncComputeTaskPool::get().spawn(async move {
-            let mut ground = depot_ground(&land, k, &shape);
-            road_lines(&mut ground);
-            ground.build()
+        let look = &looks.0[site.kind as usize];
+        let mut root = commands.spawn((Drawn, Of(k), site.transform(), Visibility::default()));
+        if let Some(shape) = look.shape.clone() {
+            let land = land.0.clone();
+            root.insert(Ground(AsyncComputeTaskPool::get().spawn(async move {
+                let mut ground = depot_ground(&land, k, &shape);
+                road_lines(&mut ground);
+                ground.build()
+            })));
+        }
+        root.with_children(|c| {
+            for (detail, shadow) in look.always.iter().chain(&look.plants[site.biome as usize]) {
+                let mut part = c.spawn((detail.mesh(), paint.clone()));
+                if !shadow {
+                    part.insert(NotShadowCaster);
+                }
+            }
+            for (shows, detail) in &look.parts {
+                c.spawn((*shows, Of(k), detail.mesh(), paint.clone()));
+            }
+            for (gate, detail) in look.arms.iter().enumerate() {
+                let gate = gate as u8;
+                let shows = Shows {
+                    kind: Kind::Bar(gate),
+                    broken: false,
+                };
+                let arm = Arm {
+                    section: k,
+                    gate,
+                    up: 0.0,
+                };
+                let at = Transform::from_translation(pivot(gate));
+                c.spawn((shows, arm, Of(k), detail.mesh(), paint.clone(), at));
+            }
         });
-        commands
-            .spawn((Drawn, Of(k), site.transform(), Visibility::default()))
-            .insert(Ground(ground))
-            .with_children(|c| {
-                for (detail, shadow) in look.always.iter().chain(&look.plants[site.biome as usize])
-                {
-                    let mut part = c.spawn((detail.mesh(), paint.clone()));
-                    if !shadow {
-                        part.insert(NotShadowCaster);
-                    }
-                }
-                for (shows, detail) in &look.parts {
-                    c.spawn((*shows, Of(k), detail.mesh(), paint.clone()));
-                }
-            });
     }
 }
 
-/// On a depot whose ground is still being made.
+/// On a base whose ground is still being made.
 #[derive(Component)]
 struct Ground(Task<Mesh>);
 
@@ -277,9 +425,9 @@ fn lay_ground(
     mut commands: Commands,
     paint: Res<Paint>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut depots: Query<(Entity, &mut Ground)>,
+    mut bases: Query<(Entity, &mut Ground)>,
 ) {
-    for (depot, mut ground) in &mut depots {
+    for (depot, mut ground) in &mut bases {
         if let Some(mesh) = block_on(future::poll_once(&mut ground.0)) {
             let mesh = Mesh3d(meshes.add(mesh));
             let paint = MeshMaterial3d(paint.plain.clone());
@@ -289,7 +437,7 @@ fn lay_ground(
     }
 }
 
-/// The root of a drawn depot.
+/// The root of a drawn base.
 #[derive(Component)]
 struct Drawn;
 
@@ -438,6 +586,9 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
                 }
             }
         }
+        Kind::Booth => booth(p, at, size),
+        // `arm` draws it.
+        Kind::Bar(_) => {}
         Kind::Tower => block(WOOD.into()),
         Kind::Concrete => block(("b7b3a6", Stuff::Concrete).into()),
         Kind::Asphalt => block(("55565a", Stuff::Road).into()),
@@ -464,15 +615,12 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
             }
         }
         // See-through: posts and wires.
-        Kind::Fence | Kind::Gate => {
+        Kind::Fence | Kind::Gate(_) => {
             let long = if size.x > size.z { Vec3::X } else { Vec3::Z };
             let half = size.dot(long) / 2.0;
             let foot = at.with_y(0.0);
-            let (post, wire) = if kind == Kind::Gate {
-                (RED, RED)
-            } else {
-                (DARK, "8d9391")
-            };
+            let gate = matches!(kind, Kind::Gate(_));
+            let (post, wire) = if gate { (RED, RED) } else { (DARK, "8d9391") };
             let posts = (half * 2.0 / 3.0).round().max(1.0) as i32;
             for i in 0..=posts {
                 let to = foot + long * (i as f32 / posts as f32 * 2.0 - 1.0) * half;
@@ -486,7 +634,7 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
             for i in 0..6 {
                 let up = Vec3::Y * (0.25 + i as f32 * 0.39);
                 let (a, b) = (foot - long * half + up, foot + long * half + up);
-                let thick = if kind == Kind::Gate { 0.035 } else { 0.014 };
+                let thick = if gate { 0.035 } else { 0.014 };
                 p.bar(wire, a.to_array(), b.to_array(), thick);
             }
         }
@@ -496,6 +644,56 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
 /// Somewhere beside `at`.
 fn on(at: Vec3, x: f32, y: f32, z: f32) -> Transform {
     Transform::from_translation(at + Vec3::new(x, y, z))
+}
+
+/// The guards' hut, with its door and a wide window to the road, which is +Z.
+fn booth(p: &mut Part, at: Vec3, size: Vec3) {
+    let foot = at - Vec3::Y * size.y / 2.0;
+    p.block(
+        ("d8d2bf", Stuff::Concrete),
+        size,
+        Transform::from_translation(at),
+    );
+    let base = Vec3::new(size.x + 0.05, 0.75, size.z + 0.05);
+    p.block("4f6a5a", base, on(foot, 0.0, base.y / 2.0, 0.0));
+    let roof = Vec3::new(size.x + 0.9, 0.18, size.z + 1.1);
+    p.block(
+        ("4a4f50", Stuff::Metal),
+        roof,
+        on(foot, 0.0, size.y + 0.09, 0.15),
+    );
+    let glass = ("2b3a42", Stuff::Glass);
+    let front = size.z / 2.0;
+    p.block(
+        WHITE,
+        Vec3::new(2.3, 1.15, 0.08),
+        on(foot, 0.5, 1.65, front),
+    );
+    p.block(
+        glass,
+        Vec3::new(2.1, 0.95, 0.1),
+        on(foot, 0.5, 1.65, front + 0.01),
+    );
+    p.block(
+        "6d4e31",
+        Vec3::new(0.85, 2.05, 0.08),
+        on(foot, -1.35, 1.05, front),
+    );
+    for s in [-1.0, 1.0] {
+        let x = s * size.x / 2.0;
+        p.block(WHITE, Vec3::new(0.08, 1.05, 1.5), on(foot, x, 1.65, 0.2));
+        p.block(
+            glass,
+            Vec3::new(0.1, 0.85, 1.3),
+            on(foot, x + s * 0.01, 1.65, 0.2),
+        );
+    }
+    // A lamp, and an aerial.
+    p.cone(YELLOW, 0.14, 0.1, 0.24, 8, on(foot, 1.6, size.y + 0.3, 0.9));
+    let (x, z) = (foot.x - 1.5, foot.z - 0.9);
+    let y = foot.y + size.y;
+    p.bar(DARK, [x, y, z], [x, y + 3.2, z], 0.03);
+    p.bar(DARK, [x - 0.4, y + 2.6, z], [x + 0.4, y + 2.6, z], 0.02);
 }
 
 /// A big one that never moves. It faces the road, which is +Z here.
@@ -603,7 +801,7 @@ const SIGN: Vec2 = Vec2::new(66.0, 90.0);
 
 /// Nobody can bump into it.
 fn sign(p: &mut Part) {
-    let sign = depot::place(SIGN, 0.0);
+    let sign = place(SIGN, 0.0);
     for s in [-1.4, 1.4] {
         let (x, z) = (sign.x + s, sign.z);
         p.bar(DARK, [x, 0.0, z], [x, 3.4, z], 0.07);
@@ -656,11 +854,26 @@ fn shape() -> Vec<DepotFace> {
     depot::triangles().into_iter().map(face).collect()
 }
 
-fn show_what_stands(depots: Query<&Depot>, mut parts: Query<(&Shows, &Of, &mut Visibility)>) {
+/// The arms go up and down like real ones.
+fn lift_arms(time: Res<Time>, bases: Query<&Base>, mut arms: Query<(&mut Arm, &mut Transform)>) {
+    let step = time.delta_secs() / 0.9;
+    for (mut arm, mut at) in &mut arms {
+        let base = bases.iter().find(|b| b.section == arm.section);
+        let goal = f32::from(base.is_some_and(|b| b.lifted[usize::from(arm.gate)]));
+        if arm.up == goal {
+            continue;
+        }
+        arm.up += (goal - arm.up).clamp(-step, step);
+        let angle = 1.4 * arm.up * arm.up * (3.0 - 2.0 * arm.up);
+        at.rotation = Quat::from_rotation_x(-arm_way(arm.gate) * angle);
+    }
+}
+
+fn show_what_stands(bases: Query<&Base>, mut parts: Query<(&Shows, &Of, &mut Visibility)>) {
     for (shows, of, mut visible) in &mut parts {
-        let depot = depots.iter().find(|d| d.section == of.0);
-        let depot = depot.copied().unwrap_or_default();
-        visible.set_if_neq(if depot.stands(shows.kind) != shows.broken {
+        let base = bases.iter().find(|d| d.section == of.0);
+        let base = base.copied().unwrap_or_default();
+        visible.set_if_neq(if base.stands(shows.kind) != shows.broken {
             Visibility::Inherited
         } else {
             Visibility::Hidden

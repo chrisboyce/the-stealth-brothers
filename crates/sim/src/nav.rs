@@ -1,69 +1,76 @@
-//! How guards find their way around the depot: a grid of square metres.
+//! How guards find their way around a base: a grid of square metres.
 
-use crate::depot::{self, Kind};
+use crate::base::{Kind, Solid};
 use bevy::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-const FROM: IVec2 = IVec2::new(2, 58);
-const SIZE: IVec2 = IVec2::new(150, 122);
 /// Half a guard, and a little.
 const ROOM: f32 = 0.45;
 
-#[derive(Resource)]
 pub struct Nav {
+    from: IVec2,
+    size: IVec2,
     free: Vec<bool>,
 }
 
-impl Default for Nav {
-    fn default() -> Self {
-        let solids = depot::solids();
+impl Nav {
+    /// Around these things, and where `can_walk` says so.
+    pub fn new(
+        land: Rect,
+        solids: &[Solid],
+        others: &[Rect],
+        can_walk: impl Fn(Vec2) -> bool,
+    ) -> Self {
+        let (from, size) = (land.min.as_ivec2(), land.size().as_ivec2());
         let walls: Vec<Rect> = solids
             .iter()
-            // The guards open the gate for each other.
-            .filter(|s| s.kind != Kind::Gate && s.kind != Kind::Asphalt)
+            // The guards open gates for each other.
+            .filter(|s| !matches!(s.kind, Kind::Gate(_) | Kind::Bar(_) | Kind::Asphalt))
             .filter(|s| s.at.y - s.size.y / 2.0 < 1.5 && s.at.y + s.size.y / 2.0 > 0.4)
             .map(|s| {
                 let half = s.size.xz() / 2.0 + ROOM;
                 Rect::from_center_half_size(Vec2::new(s.at.x, -s.at.z), half)
             })
-            .chain([Rect::new(107.5, 113.0, 121.5, 125.0)])
+            .chain(others.iter().copied())
             .collect();
-        let free = (0..SIZE.x * SIZE.y)
+        let mut nav = Self {
+            from,
+            size,
+            free: Vec::new(),
+        };
+        nav.free = (0..size.x * size.y)
             .map(|n| {
-                let at = middle(IVec2::new(n % SIZE.x, n / SIZE.x));
-                let bridge = (66.0..82.0).contains(&at.y);
-                !walls.iter().any(|w| w.contains(at)) && (bridge || depot::in_gully(at) < 0.05)
+                let at = nav.middle(IVec2::new(n % size.x, n / size.x));
+                !walls.iter().any(|w| w.contains(at)) && can_walk(at)
             })
             .collect();
-        Self { free }
+        nav
     }
-}
 
-fn middle(cell: IVec2) -> Vec2 {
-    (FROM + cell).as_vec2() + 0.5
-}
+    fn middle(&self, cell: IVec2) -> Vec2 {
+        (self.from + cell).as_vec2() + 0.5
+    }
 
-fn cell(at: Vec2) -> IVec2 {
-    (at.floor().as_ivec2() - FROM).clamp(IVec2::ZERO, SIZE - 1)
-}
+    fn cell(&self, at: Vec2) -> IVec2 {
+        (at.floor().as_ivec2() - self.from).clamp(IVec2::ZERO, self.size - 1)
+    }
 
-fn index(cell: IVec2) -> usize {
-    (cell.y * SIZE.x + cell.x) as usize
-}
+    fn index(&self, cell: IVec2) -> usize {
+        (cell.y * self.size.x + cell.x) as usize
+    }
 
-impl Nav {
     fn is_free(&self, cell: IVec2) -> bool {
-        cell.cmpge(IVec2::ZERO).all() && cell.cmplt(SIZE).all() && self.free[index(cell)]
+        cell.cmpge(IVec2::ZERO).all() && cell.cmplt(self.size).all() && self.free[self.index(cell)]
     }
 
     pub fn can_stand(&self, at: Vec2) -> bool {
-        self.is_free(at.floor().as_ivec2() - FROM)
+        self.is_free(at.floor().as_ivec2() - self.from)
     }
 
     /// The free cell closest to here.
     fn nearest(&self, at: Vec2) -> Option<IVec2> {
-        let c = cell(at);
+        let c = self.cell(at);
         (0..40).find_map(|r: i32| {
             (-r..=r)
                 .flat_map(|x| (-r..=r).map(move |y| IVec2::new(x, y)))
@@ -71,7 +78,7 @@ impl Nav {
                 .map(|d| c + d)
                 .filter(|c| self.is_free(*c))
                 .min_by(|a, b| {
-                    let far = |c: &IVec2| middle(*c).distance_squared(at);
+                    let far = |c: &IVec2| self.middle(*c).distance_squared(at);
                     far(a).total_cmp(&far(b))
                 })
         })
@@ -89,7 +96,11 @@ impl Nav {
         let (Some(start), Some(goal)) = (self.nearest(from), self.nearest(to)) else {
             return Vec::new();
         };
-        let end = if self.can_stand(to) { to } else { middle(goal) };
+        let end = if self.can_stand(to) {
+            to
+        } else {
+            self.middle(goal)
+        };
         let far = |c: IVec2| {
             let d = (c - goal).abs();
             (d.max_element() * 10 + d.min_element() * 4) as u32
@@ -97,13 +108,13 @@ impl Nav {
         let mut cost = vec![u32::MAX; self.free.len()];
         let mut came = vec![usize::MAX; self.free.len()];
         let mut open = BinaryHeap::from([Reverse((far(start), 0, start.to_array()))]);
-        cost[index(start)] = 0;
+        cost[self.index(start)] = 0;
         while let Some(Reverse((_, so_far, here))) = open.pop() {
             let here = IVec2::from(here);
             if here == goal {
                 break;
             }
-            if so_far > cost[index(here)] {
+            if so_far > cost[self.index(here)] {
                 continue;
             }
             for d in (0..9)
@@ -117,23 +128,23 @@ impl Nav {
                     continue;
                 }
                 let new = so_far + if d.x != 0 && d.y != 0 { 14 } else { 10 };
-                if new < cost[index(next)] {
-                    cost[index(next)] = new;
-                    came[index(next)] = index(here);
+                if new < cost[self.index(next)] {
+                    cost[self.index(next)] = new;
+                    came[self.index(next)] = self.index(here);
                     open.push(Reverse((new + far(next), new, next.to_array())));
                 }
             }
         }
-        if cost[index(goal)] == u32::MAX {
+        if cost[self.index(goal)] == u32::MAX {
             return Vec::new();
         }
         let mut cells = vec![end];
-        let mut at = index(goal);
-        while at != index(start) {
-            cells.push(middle(IVec2::new(at as i32 % SIZE.x, at as i32 / SIZE.x)));
+        let mut at = self.index(goal);
+        while at != self.index(start) {
+            cells.push(self.middle(IVec2::new(at as i32 % self.size.x, at as i32 / self.size.x)));
             at = came[at];
         }
-        cells.push(middle(start));
+        cells.push(self.middle(start));
         cells.reverse();
         // Only the corners.
         let (mut out, mut here, mut i) = (Vec::new(), from, 0);
@@ -153,10 +164,11 @@ impl Nav {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::depot;
 
     #[test]
     fn guards_get_everywhere_and_never_through_a_wall() {
-        let nav = Nav::default();
+        let nav = &crate::base::BaseKind::Depot.plan().nav;
         let road = Vec2::new(85.0, 73.0);
         let mut places = vec![
             road,
@@ -188,9 +200,8 @@ mod tests {
         let solids = depot::solids();
         let props: Vec<_> = solids.iter().filter(|s| is_prop(s.kind)).collect();
         assert!(props.len() > 25);
-        let foot = |s: &depot::Solid| {
-            Rect::from_center_size(Vec2::new(s.at.x, -s.at.z), s.size.xz() - 0.01)
-        };
+        let foot =
+            |s: &Solid| Rect::from_center_size(Vec2::new(s.at.x, -s.at.z), s.size.xz() - 0.01);
         for prop in &props {
             for other in &solids {
                 let same = other.at == prop.at || other.at.y - other.size.y / 2.0 > 2.9;
@@ -204,8 +215,9 @@ mod tests {
                 );
             }
         }
-        let nav = Nav::default();
-        for (round, _) in crate::guards::POSTS {
+        let nav = &crate::base::BaseKind::Depot.plan().nav;
+        for post in &crate::base::BaseKind::Depot.plan().posts {
+            let round = &post.walk;
             for (i, from) in round.iter().enumerate() {
                 let to = round[(i + 1) % round.len()];
                 assert!(nav.clear(*from, to), "{from} to {to}");

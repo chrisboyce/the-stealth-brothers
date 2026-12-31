@@ -6,7 +6,7 @@ use crate::player::{self, deadzone};
 use crate::update::{self, Update as SelfUpdate};
 use bevy::prelude::*;
 use tsb_net::{LocalPlayer, MyView, Net, NetCommand, PeerStatus, Phase, Player};
-use tsb_sim::depot::Site;
+use tsb_sim::base::Site;
 use tsb_sim::fight::Act;
 use tsb_sim::{Assist, course};
 

@@ -12,8 +12,8 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use std::time::Duration;
 use tsb_net::{LocalPlayer, MyView, Origin, Player, Shift, Shifting, Shown, View};
+use tsb_sim::base::{Base, Site};
 use tsb_sim::car::RIDE_HEIGHT;
-use tsb_sim::depot::{self, Depot, Site};
 use tsb_sim::fight::{Boom, Gun, Life};
 use tsb_sim::fleet::{Knocks, Mine};
 use tsb_sim::guards::{Guard, GuardShot};
@@ -664,7 +664,7 @@ fn smoulder(
     mut commands: Commands,
     time: Res<Time>,
     look: Res<Look>,
-    depots: Query<(&Depot, &Site)>,
+    bases: Query<(&Base, &Site)>,
     mut due: Local<f32>,
     mut count: Local<i32>,
 ) {
@@ -673,14 +673,14 @@ fn smoulder(
         return;
     }
     *due = 0.0;
-    for (depot, site) in &depots {
-        for (i, tank) in depot::TANKS.into_iter().enumerate() {
-            if !depot.blown[i] {
+    for (base, site) in &bases {
+        for (i, tank) in site.plan().tanks.iter().enumerate() {
+            if !base.blown[i] {
                 continue;
             }
             *count += 1;
             let r = |salt| course::random(*count, i as i32, salt);
-            let from = site.place(tank, 0.5) + Vec3::new(r(1) - 0.5, 0.0, r(2) - 0.5) * 2.5;
+            let from = site.place(*tank, 0.5) + Vec3::new(r(1) - 0.5, 0.0, r(2) - 0.5) * 2.5;
             let up = Vec3::new(0.8, 4.5 + r(3) * 2.0, 0.3);
             spawn_cloud(&mut commands, &look, false, from, up, 3.0, 0.9 + r(4));
             spawn_cloud(&mut commands, &look, true, from, up * 0.4, 0.5, 0.45);

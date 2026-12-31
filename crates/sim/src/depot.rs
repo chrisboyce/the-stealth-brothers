@@ -4,18 +4,17 @@
 //!
 //! Places are given as on the paper plan: metres, `x` along the road and `y`
 //! away from the ridge. There are many along the highway ([`crate::land`]),
-//! each at its own [`Site`], all the same but for the ground and what grows on
+//! each at its own [`base::Site`], all the same but for the ground and what grows on
 //! it, which are as around them. Every device builds them from the
-//! same numbers. Only what changes ([`Depot`]) is sent.
+//! same numbers. Only what changes ([`base::Base`]) is sent.
 
-use crate::Layer;
+use crate::base::{Gate, Kind, Plan, Post, Solid, place, solid_ground};
 use crate::biome::{BIOMES, Biome};
 use crate::course::{Plant, Ramp, noise, random, smoothstep};
+use crate::guards;
+use crate::nav::Nav;
 use avian3d::prelude::*;
-use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy_replicon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// The land, on the plan: from here to there.
@@ -65,81 +64,10 @@ pub const CARS: [(u8, Vec2, f32); 3] = [
     (TRUCK, Vec2::new(246.0, 71.5), FRAC_PI_2),
 ];
 
-/// Where one of the depots is, from this device's zero. North on its plan is
-/// -Z, or +Z if it is turned to the other side of the highway.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Site {
-    /// The section of the highway it is in.
-    pub section: i32,
-    /// The plan's zero.
-    pub x: f32,
-    pub z: f32,
-    pub turned: bool,
-    /// The land around it.
-    pub biome: Biome,
-}
-
-impl Site {
-    fn sign(&self) -> f32 {
-        if self.turned { -1.0 } else { 1.0 }
-    }
-
-    /// From the plan to the world.
-    pub fn place(&self, at: Vec2, up: f32) -> Vec3 {
-        let s = self.sign();
-        Vec3::new(self.x + s * at.x, up, self.z - s * at.y)
-    }
-
-    /// And back.
-    pub fn on_plan(&self, at: Vec3) -> Vec2 {
-        Vec2::new(at.x - self.x, self.z - at.z) * self.sign()
-    }
-
-    pub fn on_ground(&self, at: Vec2) -> Vec3 {
-        self.place(at, height(at))
-    }
-
-    /// For what is built around the plan's zero, such as [`solids`].
-    pub fn transform(&self) -> Transform {
-        Transform::from_xyz(self.x, 0.0, self.z).with_rotation(Quat::from_rotation_y(self.yaw(0.0)))
-    }
-
-    pub fn yaw(&self, on_plan: f32) -> f32 {
-        on_plan + if self.turned { PI } else { 0.0 }
-    }
-
-    /// Metres to its land.
-    pub fn distance(&self, at: Vec3) -> f32 {
-        let at = self.on_plan(at);
-        at.distance(at.clamp(FROM, TO))
-    }
-
-    /// Metres from the edge of its land: negative outside.
-    pub fn inside(&self, at: Vec3) -> f32 {
-        let plan = self.on_plan(at);
-        let edge = (plan - FROM).min_element().min((TO - plan).min_element());
-        if edge < 0.0 { -self.distance(at) } else { edge }
-    }
-
-    /// Close enough for the guards to care.
-    pub fn is_near(&self, at: Vec3) -> bool {
-        self.distance(at) < 100.0
-    }
-
-    /// Where player `id` starts, looking at the base: beside the jeep.
-    pub fn start(&self, id: u8) -> Vec3 {
-        self.on_ground(start(id))
-    }
-}
-
+/// Where player `id` starts, looking at the base: beside the jeep.
 pub(crate) fn start(id: u8) -> Vec2 {
     let x = if id.is_multiple_of(2) { 71.5 } else { 78.5 };
     Vec2::new(x, 1.0)
-}
-
-/// Around the plan's zero.
-pub fn place(at: Vec2, up: f32) -> Vec3 {
-    Vec3::new(at.x, up, -at.y)
 }
 
 pub fn on_ground(at: Vec2) -> Vec3 {
@@ -233,7 +161,7 @@ fn lines() -> (Vec<f32>, Vec<f32>) {
 }
 
 /// Every triangle of the ground, facing up. Like [`solids`], [`bank`] and
-/// [`plants`], for [`Site::transform`].
+/// [`plants`], for [`base::Site::transform`].
 pub fn triangles() -> Vec<[Vec3; 3]> {
     let (across, away) = lines();
     let corner = |i: usize, j: usize| {
@@ -256,60 +184,10 @@ pub fn triangles() -> Vec<[Vec3; 3]> {
     out
 }
 
-/// What something solid is, for its look and for what can happen to it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Office,
-    Garage,
-    Blue,
-    Red,
-    /// A container like the blue and the red one.
-    White,
-    Crate,
-    /// Sacks on a pallet.
-    Pallet,
-    /// One or more barrels, as many as fit.
-    Barrels,
-    /// Lying along the road.
-    Pipes,
-    Tyres,
-    Sandbags,
-    /// Parked for good, nose towards the road.
-    Lorry,
-    Tanker,
-    Desk,
-    Shelf,
-    /// Stops people and cars. Not bullets, and not looks.
-    Fence,
-    Gate,
-    Tank(u8),
-    Tower,
-    AlarmBox,
-    Stash(u8),
-    Concrete,
-    Asphalt,
-}
-
-pub struct Solid {
-    pub kind: Kind,
-    /// Its middle, around the plan's zero.
-    pub at: Vec3,
-    /// Along the road, up, and away from it.
-    pub size: Vec3,
-}
-
 /// Everything built, but not the bank.
 pub fn solids() -> Vec<Solid> {
     let mut out = Vec::new();
-    // From corner to corner on the plan, and from low to high.
-    let mut add = |kind, x: (f32, f32), y: (f32, f32), up: (f32, f32)| {
-        let middle = Vec2::new(x.0 + x.1, y.0 + y.1) / 2.0;
-        out.push(Solid {
-            kind,
-            at: place(middle, (up.0 + up.1) / 2.0),
-            size: Vec3::new(x.1 - x.0, up.1 - up.0, y.1 - y.0),
-        });
-    };
+    let mut add = |kind, x, y, up| out.push(Solid::new(kind, x, y, up));
 
     // The office: a door to the yard, and a window beside it.
     let tall = (0.0, 3.2);
@@ -380,7 +258,7 @@ pub fn solids() -> Vec<Solid> {
     fence(thin(high.x), (low.y, high.y));
     fence(thin(low.x), (low.y, HOLE.0));
     fence(thin(low.x), (HOLE.1, high.y));
-    add(Kind::Gate, GATE, (97.9, 98.1), (0.1, FENCE));
+    add(Kind::Gate(0), GATE, (97.9, 98.1), (0.1, FENCE));
 
     for (i, at) in TANKS.into_iter().enumerate() {
         let r = TANK_RADIUS;
@@ -468,168 +346,68 @@ pub fn plants(biome: Biome) -> Vec<(Plant, Transform)> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Alarm {
-    #[default]
-    Ready,
-    Cut,
-    Ringing,
-}
-
-/// What has happened to a base so far. The host decides.
-#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Depot {
-    /// The section of the highway it is in.
-    pub section: i32,
-    /// Its number among the bases that are awake. Never two the same.
-    pub slot: u8,
-    /// Goes up when the base starts again.
-    pub round: u8,
-    pub gate_down: bool,
-    /// The fuel tanks. The tower goes with them.
-    pub blown: [bool; 2],
-    pub alarm: Alarm,
-    /// The stashes.
-    pub opened: [bool; 2],
-    /// The guards know that somebody is here.
-    pub loud: bool,
-    /// Every guard is down.
-    pub cleared: bool,
-}
-
-impl Depot {
-    pub fn stands(&self, kind: Kind) -> bool {
-        match kind {
-            Kind::Gate => !self.gate_down,
-            Kind::Tank(i) => !self.blown[usize::from(i)],
-            Kind::Tower => !self.blown.contains(&true),
-            _ => true,
-        }
+pub(crate) fn plan() -> Plan {
+    let mut plain = vec![(solid_ground(triangles()), Transform::default())];
+    let bank = bank();
+    plain.extend(Collider::convex_hull(&bank.points()).map(|c| (c, bank.at)));
+    let plants = BIOMES.map(|biome| {
+        let all = plants(biome).into_iter();
+        all.filter_map(|(plant, at)| plant.collider(at)).collect()
+    });
+    let solids = solids();
+    let nav = Nav::new(
+        Rect::new(2.0, 58.0, 152.0, 180.0),
+        &solids,
+        &[Rect::new(107.5, 113.0, 121.5, 125.0)],
+        |at| (66.0..82.0).contains(&at.y) || in_gully(at) < 0.05,
+    );
+    let post = |walk: &[Vec2], yaw| Post {
+        walk: walk.to_vec(),
+        yaw,
+    };
+    Plan {
+        land: Rect::from_corners(FROM, TO),
+        own_ground: true,
+        height,
+        start,
+        posts: vec![
+            post(&[Vec2::new(69.0, 95.5)], PI),
+            post(&[TOWER], PI),
+            post(
+                &[
+                    Vec2::new(60.0, 104.0),
+                    Vec2::new(81.0, 104.0),
+                    Vec2::new(81.0, 127.0),
+                    Vec2::new(60.0, 127.0),
+                ],
+                0.0,
+            ),
+            post(&[Vec2::new(50.0, 143.6), Vec2::new(103.0, 143.6)], 0.0),
+            post(&[Vec2::new(66.0, 130.6)], PI),
+            post(&[Vec2::new(93.0, 131.5)], PI),
+        ],
+        late: post(&[Vec2::new(78.0, 92.0)], PI),
+        tower: Some((guards::TOWER, TOWER_TALL)),
+        heart: Vec2::new(75.0, 120.0),
+        gates: vec![Gate {
+            from: Vec2::new(GATE.0, YARD.min.y),
+            to: Vec2::new(GATE.1, YARD.min.y),
+        }],
+        alarm: Some(ALARM),
+        stashes: STASHES.to_vec(),
+        tanks: TANKS.to_vec(),
+        cars: CARS.to_vec(),
+        plain,
+        plants,
+        solids,
+        nav,
     }
-}
-
-/// The driver's device opens the gate at once, before the host has heard.
-#[derive(Component, Default)]
-pub(crate) struct GateGone(pub bool);
-
-/// On whatever solid belongs to the depot in a section.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Of(pub i32);
-
-pub fn plugin(app: &mut App) {
-    app.replicate::<Depot>()
-        .init_resource::<Walls>()
-        .add_systems(Update, make_way);
-}
-
-/// What is broken is no longer in the way.
-fn make_way(
-    mut commands: Commands,
-    mut depots: Query<(&Depot, &mut GateGone)>,
-    mut rounds: Local<HashMap<i32, u8>>,
-    parts: Query<(Entity, &Kind, &Of, Has<ColliderDisabled>), With<Collider>>,
-) {
-    rounds.retain(|k, _| depots.iter().any(|d| d.0.section == *k));
-    for (depot, mut gone) in &mut depots {
-        if rounds.insert(depot.section, depot.round) != Some(depot.round) {
-            gone.0 = false;
-        }
-    }
-    for (entity, kind, of, off) in &parts {
-        if !matches!(kind, Kind::Gate | Kind::Tank(_) | Kind::Tower) {
-            continue;
-        }
-        let depot = depots.iter().find(|d| d.0.section == of.0);
-        let stands =
-            depot.is_none_or(|(d, gone)| d.stands(*kind) && !(*kind == Kind::Gate && gone.0));
-        if stands && off {
-            commands.entity(entity).remove::<ColliderDisabled>();
-        } else if !stands && !off {
-            commands.entity(entity).insert(ColliderDisabled);
-        }
-    }
-}
-
-/// The solid parts of a depot, ready to be put at any [`Site`].
-#[derive(Resource)]
-pub(crate) struct Walls {
-    plain: Vec<(Collider, Transform)>,
-    /// By biome.
-    plants: [Vec<(Collider, Transform)>; BIOMES.len()],
-    parts: Vec<(Kind, Collider, Transform)>,
-}
-
-impl Default for Walls {
-    fn default() -> Self {
-        let mut plain = vec![(solid_ground(triangles()), Transform::default())];
-        let bank = bank();
-        plain.extend(Collider::convex_hull(&bank.points()).map(|c| (c, bank.at)));
-        let part = |solid: Solid| {
-            let Vec3 { x, y, z } = solid.size;
-            let shape = match solid.kind {
-                Kind::Tank(_) => Collider::cylinder(TANK_RADIUS, y),
-                _ => Collider::cuboid(x, y, z),
-            };
-            (solid.kind, shape, Transform::from_translation(solid.at))
-        };
-        let plants = BIOMES.map(|biome| {
-            let all = plants(biome).into_iter();
-            all.filter_map(|(plant, at)| plant.collider(at)).collect()
-        });
-        Self {
-            plain,
-            plants,
-            parts: solids().into_iter().map(part).collect(),
-        }
-    }
-}
-
-impl Walls {
-    pub fn spawn(&self, commands: &mut Commands, site: &Site) {
-        let (to, of) = (site.transform(), Of(site.section));
-        let layers = |layer| CollisionLayers::new(layer, LayerMask::ALL);
-        for (shape, at) in self.plain.iter().chain(&self.plants[site.biome as usize]) {
-            commands.spawn((
-                of,
-                RigidBody::Static,
-                shape.clone(),
-                layers(Layer::Ground),
-                to * *at,
-            ));
-        }
-        for (kind, shape, at) in &self.parts {
-            let layer = match kind {
-                Kind::Fence | Kind::Gate => Layer::Fence,
-                _ => Layer::Ground,
-            };
-            commands.spawn((
-                of,
-                *kind,
-                RigidBody::Static,
-                shape.clone(),
-                layers(layer),
-                to * *at,
-            ));
-        }
-    }
-}
-
-/// Ground to drive on, from triangles that face up.
-pub(crate) fn solid_ground(triangles: impl IntoIterator<Item = [Vec3; 3]>) -> Collider {
-    let points: Vec<Vec3> = triangles.into_iter().flatten().collect();
-    let faces = (0..points.len() as u32 / 3)
-        .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
-        .collect();
-    Collider::trimesh_with_config(
-        points,
-        faces,
-        TrimeshFlags::MERGE_DUPLICATE_VERTICES | TrimeshFlags::FIX_INTERNAL_EDGES,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base;
 
     #[test]
     fn the_yard_and_the_road_are_flat() {
@@ -643,9 +421,11 @@ mod tests {
             assert!(height(Vec2::new(x, y)).abs() < 0.01, "at {x} {y}");
         }
         for turned in [false, true] {
-            let site = Site {
+            let site = base::Site {
+                kind: base::BaseKind::Depot,
                 section: 0,
                 x: 300.0,
+                y: 0.0,
                 z: 2000.0,
                 turned,
                 biome: Biome::Desert,

@@ -1,10 +1,11 @@
-//! What players do on foot at the depot: shoot, use the knife, use things,
+//! What players do on foot at a base: shoot, use the knife, use things,
 //! get downed and get back up. Whoever shoots decides what was hit. The host
 //! keeps count of the wounds and of what is broken.
 
 use crate::autopilot;
+use crate::base::{Alarm, Base, GateGone, Site};
 use crate::car::{RIDE_HEIGHT, Wheels};
-use crate::depot::{self, Alarm, Depot, GateGone, Site, TANK_RADIUS, TANKS};
+use crate::depot::{self, TANK_RADIUS};
 use crate::fleet::{AutoPilot, Car, Home, Knocks, Mine, MySeat, ParkAgain, Seat};
 use crate::guards::{Guard, Mood};
 use crate::range::{Aim, Fired, MyShot, Struck, Trigger};
@@ -172,7 +173,7 @@ impl Arms {
 }
 
 /// What a player does to the world. The host makes it so. `base` is
-/// [`Depot::slot`].
+/// [`Base::slot`].
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     HitGuard {
@@ -186,8 +187,10 @@ pub enum Act {
         tank: u8,
         harm: u8,
     },
+    /// Drive through a gate or a barrier.
     SmashGate {
         base: u8,
+        gate: u8,
     },
     CutAlarm {
         base: u8,
@@ -274,7 +277,7 @@ pub(crate) struct Hurt {
     pub from: Vec3,
 }
 
-/// On the host, on a [`Depot`]: everything that does not need sending.
+/// On the host, on a [`Base`]: everything that does not need sending.
 #[derive(Component, Default)]
 pub(crate) struct Raid {
     tanks: [f32; 2],
@@ -484,7 +487,7 @@ fn stab(
 fn crash(
     time: Res<Time>,
     seat: Res<MySeat>,
-    mut depots: Query<(&Depot, &Site, &mut GateGone)>,
+    mut bases: Query<(&Base, &Site, &mut GateGone)>,
     cars: Query<(&Car, &Transform, &LinearVelocity)>,
     guards: Query<(&Guard, &Transform), Without<Car>>,
     mut acts: MessageWriter<Act>,
@@ -515,26 +518,25 @@ fn crash(
         }
     }
     let nose = at.translation + velocity.0.normalize_or_zero() * (half.y + 0.15 + speed * 0.1);
-    let here = depots.iter_mut().find(|d| d.1.distance(nose) < 1.0);
+    let here = bases.iter_mut().find(|d| d.1.distance(nose) < 1.0);
     let Some((depot, site, mut gone)) = here else {
         return;
     };
     let base = depot.slot;
+    let plan = site.plan();
     let nose = site.on_plan(nose);
     let middle = site.on_plan(at.translation);
-    let crossing = (middle.y - 98.0) * (nose.y - 98.0) <= 0.0;
-    if !depot.gate_down
-        && !gone.0
-        && speed > 6.0
-        && crossing
-        && at.translation.y < 2.5
-        && (70.5..79.5).contains(&nose.x)
-    {
-        gone.0 = true;
-        acts.write(Act::SmashGate { base });
+    let low = at.translation.y - site.y < 2.5;
+    for (i, gate) in plan.gates.iter().enumerate() {
+        let open = depot.smashed[i] || depot.lifted[i] || gone.0[i];
+        if !open && speed > 6.0 && low && gate.is_crossed(middle, nose) {
+            gone.0[i] = true;
+            let gate = i as u8;
+            acts.write(Act::SmashGate { base, gate });
+        }
     }
     if speed > 9.0 && told[1] <= 0.0 && at.translation.y < depot::TANK_TALL {
-        for (i, tank) in TANKS.into_iter().enumerate() {
+        for (i, tank) in plan.tanks.iter().copied().enumerate() {
             if !depot.blown[i] && nose.distance(tank) < TANK_RADIUS + 0.8 {
                 told[1] = 1.0;
                 acts.write(Act::HitTank {
@@ -610,7 +612,7 @@ fn hear_acts(
     view: Res<MyView>,
     origin: Res<Origin>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
-    mut depots: Query<(&mut Depot, &mut Raid, &Site)>,
+    mut bases: Query<(&mut Base, &mut Raid, &Site)>,
     mut players: Query<(
         &Player,
         &mut Life,
@@ -657,7 +659,7 @@ fn hear_acts(
             }
             Act::HitTank { base, tank, harm } => {
                 let i = usize::from(tank);
-                if let Some((depot, mut raid, _)) = depots.iter_mut().find(|d| d.0.slot == base)
+                if let Some((depot, mut raid, _)) = bases.iter_mut().find(|d| d.0.slot == base)
                     && i < 2
                     && !depot.blown[i]
                     && raid.fuses[i].is_none()
@@ -668,24 +670,27 @@ fn hear_acts(
                     }
                 }
             }
-            Act::SmashGate { base } => {
-                if let Some((mut depot, _, site)) = depots.iter_mut().find(|d| d.0.slot == base) {
-                    depot.gate_down = true;
+            Act::SmashGate { base, gate } => {
+                let i = usize::from(gate);
+                if let Some((mut depot, _, site)) = bases.iter_mut().find(|d| d.0.slot == base)
+                    && let Some(gate) = site.plan().gates.get(i)
+                {
+                    depot.smashed[i] = true;
                     noise.write(Noise {
-                        at: site.place(Vec2::new(75.0, 98.0), 1.0),
+                        at: site.place(gate.middle(), 1.0),
                         reach: 90.0,
                     });
                 }
             }
             Act::CutAlarm { base } => {
-                if let Some((mut depot, ..)) = depots.iter_mut().find(|d| d.0.slot == base)
+                if let Some((mut depot, ..)) = bases.iter_mut().find(|d| d.0.slot == base)
                     && depot.alarm == Alarm::Ready
                 {
                     depot.alarm = Alarm::Cut;
                 }
             }
             Act::OpenStash { base, stash } => {
-                if let Some((mut depot, ..)) = depots.iter_mut().find(|d| d.0.slot == base)
+                if let Some((mut depot, ..)) = bases.iter_mut().find(|d| d.0.slot == base)
                     && let Some(open) = depot.opened.get_mut(usize::from(stash))
                 {
                     *open = true;
@@ -713,7 +718,7 @@ fn hear_acts(
 fn burn(
     time: Res<Time>,
     origin: Res<Origin>,
-    mut depots: Query<(&mut Depot, &mut Raid, &Site)>,
+    mut bases: Query<(&mut Base, &mut Raid, &Site)>,
     view: Res<MyView>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
     guards: Query<(&Guard, &Transform)>,
@@ -722,8 +727,8 @@ fn burn(
     mut noise: MessageWriter<Noise>,
     mut booms: MessageWriter<ToClients<Boom>>,
 ) {
-    for (mut depot, mut raid, site) in &mut depots {
-        for (i, tank) in TANKS.into_iter().enumerate() {
+    for (mut depot, mut raid, site) in &mut bases {
+        for (i, tank) in site.plan().tanks.iter().copied().enumerate() {
             let Some(left) = &mut raid.fuses[i] else {
                 continue;
             };
@@ -749,7 +754,7 @@ fn burn(
             for (guard, place) in &guards {
                 // The tower comes down with its guard.
                 let near = place.translation.distance(at) < BLAST;
-                let up = guard.base() == depot.slot && guard.number() == crate::guards::TOWER;
+                let up = guard.base() == depot.slot && site.plan().is_up_there(guard.number());
                 if (near || up) && guard.mood != Mood::Dead {
                     hurt.write(Hurt {
                         guard: guard.id,
@@ -825,11 +830,11 @@ fn live(
 fn call_truck(
     mut commands: Commands,
     time: Res<Time>,
-    mut depots: Query<(Entity, &Depot, &Site, &mut Raid)>,
+    mut bases: Query<(Entity, &Base, &Site, &mut Raid)>,
     trucks: Query<(Entity, &Car, &Home, &Transform, &LinearVelocity, &Knocks), With<Wheels>>,
     mut help: MessageWriter<Help>,
 ) {
-    for (base, depot, site, mut raid) in &mut depots {
+    for (base, depot, site, mut raid) in &mut bases {
         if depot.alarm != Alarm::Ringing || matches!(raid.truck, Truck::Done) {
             continue;
         }
@@ -922,7 +927,7 @@ pub(crate) struct StartAgain {
 
 fn start_again(
     mut requests: MessageReader<StartAgain>,
-    mut depots: Query<(Entity, &mut Depot, &Site, &mut Raid)>,
+    mut bases: Query<(Entity, &mut Base, &Site, &mut Raid)>,
     view: Res<MyView>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
     mut players: Query<(
@@ -942,14 +947,14 @@ fn start_again(
         .filter_map(|p| Some((p.0.id, p.4, eyes(p.0.id, p.4, p.3, &view, &cars)?.0)))
         .collect();
     let mut back: Vec<u8> = Vec::new();
-    for (base, mut depot, site, mut raid) in &mut depots {
+    for (base, mut depot, site, mut raid) in &mut bases {
         let near = |p: &&(u8, bool, Vec3)| site.is_near(p.2);
         if !places.iter().filter(near).any(|p| p.1 || lost) {
             continue;
         }
         back.extend(places.iter().filter(near).map(|p| p.0));
         *raid = default();
-        *depot = Depot {
+        *depot = Base {
             section: depot.section,
             slot: depot.slot,
             round: depot.round.wrapping_add(1),

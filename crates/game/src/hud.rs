@@ -7,9 +7,10 @@ use crate::player::{FirstPerson, Offer, Options, Prompt};
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, WorldTime, route};
-use tsb_sim::depot::{Alarm, Depot, Site};
+use tsb_sim::base::{Alarm, Base as Fort, BaseKind, Site};
+use tsb_sim::checkpoint;
 use tsb_sim::fight::{Arms, Gun, Life};
-use tsb_sim::guards::{Guard, GuardShot, Mood, POSTED};
+use tsb_sim::guards::{Guard, GuardShot, Mood};
 use tsb_sim::land::{SECTION, section_start, split};
 use tsb_sim::{Car, Fired, Land, MySeat, Seat, Wheels, course};
 
@@ -211,7 +212,8 @@ fn base(
     view: Res<MyView>,
     land: Res<Land>,
     origin: Res<Origin>,
-    depots: Query<(&Depot, &Site)>,
+    seat: Res<MySeat>,
+    bases: Query<(&Fort, &Site)>,
     guards: Query<&Guard>,
     lives: Query<(&Player, &Life, Has<LocalPlayer>)>,
     mut texts: Query<(&mut Text, &mut TextColor), With<Base>>,
@@ -220,43 +222,53 @@ fn base(
     let mut colour = Color::WHITE;
     let here = view.0.position;
     let playing = net.phase().in_game() && !menu.is_open();
-    let base = depots.iter().find(|d| playing && d.1.is_near(here));
+    let base = bases.iter().find(|b| playing && b.1.is_near(here));
     if base.is_none() && playing && !course::is_here(here) {
         lines.push(next_base(&land, &origin, view.0));
     }
-    if let Some((depot, _)) = base {
-        let guards = || guards.iter().filter(|g| g.base() == depot.slot);
+    if let Some((base, site)) = base {
+        let plan = site.plan();
+        let guards = || guards.iter().filter(|g| g.base() == base.slot);
         let up = guards().filter(|g| g.mood != Mood::Dead).count();
         let looking = guards().any(|g| g.mood == Mood::Curious);
         let seen = guards().any(|g| g.mood == Mood::Fighting);
         let running = guards().any(|g| g.mood == Mood::Alarm);
         let coming = guards().any(|g| g.mood == Mood::Riding);
         let state = match () {
-            _ if depot.cleared => "Base cleared!",
+            _ if base.cleared && site.kind == BaseKind::Checkpoint => "Checkpoint cleared!",
+            _ if base.cleared => "Base cleared!",
             _ if coming => "The alarm is ringing: a truck is coming up the road",
             _ if running => "A guard is running for the alarm box!",
-            _ if depot.loud => "They know you are here",
+            _ if base.loud => "They know you are here",
             _ if seen => "Somebody has seen you, and will shout!",
             _ if looking => "Somebody is looking around",
             _ => "Nobody knows you are here",
         };
         colour = match () {
-            _ if depot.cleared => Color::srgb(0.6, 1.0, 0.6),
-            _ if coming || running || depot.loud => Color::srgb(1.0, 0.5, 0.4),
+            _ if base.cleared => Color::srgb(0.6, 1.0, 0.6),
+            _ if coming || running || base.loud => Color::srgb(1.0, 0.5, 0.4),
             _ if looking || seen => Color::srgb(1.0, 0.85, 0.35),
             _ => Color::WHITE,
         };
         lines.push(state.to_owned());
-        if up == usize::from(POSTED) && !depot.loud && !seen {
-            lines.push("The fuel depot is over the ridge. Clear out the guards.".into());
+        if up == plan.posts.len() && !base.loud && !seen {
+            let taken = seat.0.is_some_and(|s| checkpoint::is_disguise(&s.1));
+            let hint = match site.kind {
+                BaseKind::Depot => "The fuel depot is over the ridge. Clear out the guards.",
+                BaseKind::Checkpoint if taken => {
+                    "In this car they take you for a stranger. Drive slowly and wait."
+                }
+                BaseKind::Checkpoint => "Guards block the road. Go through them, or around.",
+            };
+            lines.push(hint.into());
         }
         let mut facts = Vec::new();
-        if !depot.cleared {
+        if !base.cleared {
             facts.push(format!("Guards {up}"));
         }
-        let opened = depot.opened.iter().filter(|o| **o).count();
-        facts.push(format!("Stashes {opened}/2"));
-        if depot.alarm == Alarm::Cut {
+        let opened = base.opened.iter().filter(|o| **o).count();
+        facts.push(format!("Stashes {opened}/{}", plan.stashes.len()));
+        if base.alarm == Alarm::Cut {
             facts.push("Alarm cut".into());
         }
         lines.push(facts.join("     "));
@@ -283,26 +295,37 @@ fn next_base(land: &Land, origin: &Origin, view: tsb_net::View) -> String {
     // Where the road to it leaves the highway.
     let next = (0..12).find_map(|i| {
         let k = split(along).0 + if forwards { i } else { -i };
-        let turn = section_start(k)
-            + if forwards {
-                16.0
-            } else {
-                f64::from(SECTION) - 16.0
-            };
+        let site = land.site(k, origin)?;
+        // Or where it lies across the highway.
+        let place = match (site.kind, forwards) {
+            (BaseKind::Checkpoint, _) => SECTION / 2.0,
+            (BaseKind::Depot, true) => 16.0,
+            (BaseKind::Depot, false) => SECTION - 16.0,
+        };
+        let turn = section_start(k) + f64::from(place);
         let left = if forwards { turn - along } else { along - turn };
-        let site = land.site(k, origin).filter(|_| left > 0.0)?;
+        if left <= 0.0 {
+            return None;
+        }
         let side = if site.turned == forwards {
             "right"
         } else {
             "left"
         };
-        Some((left, side))
+        Some((left, side, site.kind))
     });
     match next {
-        Some((left, side)) if left >= 950.0 => {
+        Some((left, _, BaseKind::Checkpoint)) if left >= 950.0 => {
+            format!("Checkpoint on the road in {:.1} km", left / 1000.0)
+        }
+        Some((left, _, BaseKind::Checkpoint)) => {
+            let left = ((left / 50.0).ceil() * 50.0) as u32;
+            format!("Checkpoint on the road in {left} m")
+        }
+        Some((left, side, _)) if left >= 950.0 => {
             format!("Fuel depot in {:.1} km, on the {side}", left / 1000.0)
         }
-        Some((left, side)) => {
+        Some((left, side, _)) => {
             let left = ((left / 50.0).ceil() * 50.0) as u32;
             format!("Fuel depot: turn {side} in {left} m")
         }

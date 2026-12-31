@@ -1,14 +1,14 @@
-//! The guards of the depot. The host thinks for them and says where they are;
+//! The guards of a base. The host thinks for them and says where they are;
 //! the others draw them a moment in the past, like players.
 
 use crate::Layer;
+use crate::base::{Alarm, Base, BaseKind, Site};
 use crate::car::Wheels;
+use crate::checkpoint;
 use crate::course::random;
-use crate::depot::{self, Alarm, Depot, Site};
 use crate::fight::{self, Help, Hurt, Life, Noise, Wounds};
 use crate::fleet::{Car, Effort};
 use crate::ground::Land;
-use crate::nav::Nav;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::common_conditions::on_timer;
@@ -42,27 +42,10 @@ const FORGET: f32 = 25.0;
 /// Points off for one bullet.
 const BULLET: f32 = 8.0;
 
+/// At the depot: the one in the tower, how many there are, and how many come
+/// later, on the truck.
 pub const TOWER: u8 = 1;
-/// The guards of the base; those on the truck come after them.
-pub(crate) const POSTS: [(&[Vec2], f32); 6] = [
-    (&[Vec2::new(69.0, 95.5)], PI),
-    (&[depot::TOWER], PI),
-    (
-        &[
-            Vec2::new(60.0, 104.0),
-            Vec2::new(81.0, 104.0),
-            Vec2::new(81.0, 127.0),
-            Vec2::new(60.0, 127.0),
-        ],
-        0.0,
-    ),
-    (&[Vec2::new(50.0, 143.6), Vec2::new(103.0, 143.6)], 0.0),
-    (&[Vec2::new(66.0, 130.6)], PI),
-    (&[Vec2::new(93.0, 131.5)], PI),
-];
-/// Off the truck, and nothing found: wait at the gate.
-const AT_GATE: (&[Vec2], f32) = (&[Vec2::new(78.0, 92.0)], PI);
-pub const POSTED: u8 = POSTS.len() as u8;
+pub const POSTED: u8 = 6;
 pub const ON_TRUCK: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +63,7 @@ pub enum Mood {
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Guard {
-    /// Never two the same: 16 for each [`Depot::slot`].
+    /// Never two the same: 16 for each [`Base::slot`].
     pub id: u8,
     pub mood: Mood,
     /// How sure a calm one is of having seen somebody, 0 to 10.
@@ -88,7 +71,7 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// The [`Depot::slot`] of their base.
+    /// The [`Base::slot`] of their base.
     pub fn base(&self) -> u8 {
         self.id / 16
     }
@@ -118,7 +101,7 @@ impl GuardNews {
         let yaw = wrap((-ahead.x).atan2(-ahead.z) - site.yaw(0.0));
         Self {
             time_ms,
-            at: [on_plan.x, on_plan.y, at.translation.y].map(|v| (v * 100.0) as i16),
+            at: [on_plan.x, on_plan.y, at.translation.y - site.y].map(|v| (v * 100.0) as i16),
             yaw: (yaw * 10_000.0) as i16,
         }
     }
@@ -235,6 +218,8 @@ struct Prey {
     speed: f32,
     crouched: bool,
     car: Option<Entity>,
+    /// In a car that could be a stranger's.
+    disguised: bool,
 }
 
 #[derive(Resource, Default)]
@@ -243,7 +228,7 @@ struct Preys {
     dice: i32,
 }
 
-/// On the host, on a [`Depot`]: what its guards know together.
+/// On the host, on a [`Base`]: what its guards know together.
 #[derive(Component, Default)]
 pub(crate) struct Patrol {
     quiet_for: f32,
@@ -259,7 +244,6 @@ pub fn plugin(app: &mut App) {
         .replicate::<GuardNews>()
         .add_server_message::<GuardShot>(Channel::Unreliable)
         .add_server_message::<Shout>(Channel::Unreliable)
-        .init_resource::<Nav>()
         .init_resource::<Preys>()
         .add_systems(Shifting, shift)
         .add_systems(
@@ -307,26 +291,27 @@ fn shift(by: Res<Shift>, mut brains: Query<&mut Brain>, mut patrols: Query<&mut 
 /// Everyone to their posts when a base starts.
 fn post(
     mut commands: Commands,
-    mut depots: Query<(Entity, Ref<Depot>, &Site, &mut Patrol)>,
+    mut bases: Query<(Entity, Ref<Base>, &Site, &mut Patrol)>,
     mut rounds: Local<bevy::platform::collections::HashMap<Entity, u8>>,
     old: Query<(Entity, &Guard)>,
 ) {
-    rounds.retain(|base, _| depots.contains(*base));
-    for (base, depot, site, mut patrol) in &mut depots {
-        if rounds.insert(base, depot.round) == Some(depot.round) {
+    rounds.retain(|base, _| bases.contains(*base));
+    for (base, state, site, mut patrol) in &mut bases {
+        if rounds.insert(base, state.round) == Some(state.round) {
             continue;
         }
         *patrol = default();
-        for (entity, _) in old.iter().filter(|g| g.1.base() == depot.slot) {
+        for (entity, _) in old.iter().filter(|g| g.1.base() == state.slot) {
             commands.entity(entity).despawn();
         }
-        for (n, (walk, yaw)) in POSTS.iter().enumerate() {
+        let plan = site.plan();
+        for (n, post) in plan.posts.iter().enumerate() {
             let n = n as u8;
-            let up = if n == TOWER { depot::TOWER_TALL } else { 0.0 };
-            let at = Transform::from_translation(site.place(walk[0], up))
-                .with_rotation(Quat::from_rotation_y(site.yaw(*yaw)));
+            let up = plan.tower.filter(|t| t.0 == n).map_or(0.0, |t| t.1);
+            let at = Transform::from_translation(site.place(post.walk[0], up))
+                .with_rotation(Quat::from_rotation_y(site.yaw(post.yaw)));
             let brain = Brain::new(base, TOUGH, Task::Post);
-            spawn(&mut commands, site, depot.slot * 16 + n, at, brain);
+            spawn(&mut commands, site, state.slot * 16 + n, at, brain);
         }
     }
 }
@@ -349,7 +334,7 @@ fn find_preys(
     time: Res<Time>,
     mine: Res<MyView>,
     space: SpatialQuery,
-    sites: Query<&Site, With<Depot>>,
+    sites: Query<&Site, With<Base>>,
     cars: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
     efforts: Query<(&Effort, &Wheels)>,
     players: Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
@@ -406,6 +391,9 @@ fn find_preys(
             speed,
             crouched,
             car,
+            disguised: car
+                .and_then(|c| cars.get(c).ok())
+                .is_some_and(|c| checkpoint::is_disguise(c.1)),
         });
     }
 }
@@ -441,26 +429,25 @@ fn get_hurt(
 fn truck_guards(
     mut commands: Commands,
     mut help: MessageReader<Help>,
-    depots: Query<(&Depot, &Site, &Patrol)>,
-    nav: Res<Nav>,
+    bases: Query<(&Base, &Site, &Patrol)>,
     trucks: Query<&Transform, (With<Car>, Without<Guard>)>,
     mut guards: Query<(&Guard, &mut Brain, &mut Transform)>,
 ) {
     for help in help.read() {
         match *help {
             Help::GetsIn { base, truck } => {
-                let Ok((depot, site, _)) = depots.get(base) else {
+                let Ok((state, site, _)) = bases.get(base) else {
                     continue;
                 };
                 for i in 0..ON_TRUCK {
                     let at = trucks.get(truck).copied().unwrap_or_default();
                     let brain = Brain::new(base, TOUGH, Task::Ride(truck));
-                    let id = depot.slot * 16 + POSTED + i;
+                    let id = state.slot * 16 + POSTED + i;
                     spawn(&mut commands, site, id, at, brain);
                 }
             }
             Help::GetsOut { base, hurt } => {
-                let Ok((_, site, patrol)) = depots.get(base) else {
+                let Ok((_, site, patrol)) = bases.get(base) else {
                     continue;
                 };
                 for (guard, mut brain, mut at) in &mut guards {
@@ -476,7 +463,7 @@ fn truck_guards(
                         let out = truck.translation + back * (3.4 + side.abs());
                         let out = out + back.cross(Vec3::Y) * side * 1.8;
                         let plan = site.on_plan(out);
-                        let plan = if nav.can_stand(plan) {
+                        let plan = if site.plan().nav.can_stand(plan) {
                             plan
                         } else {
                             site.on_plan(truck.translation) + Vec2::new(0.0, 2.5 + side)
@@ -532,12 +519,12 @@ fn look(
     land: Res<Land>,
     origin: Res<Origin>,
     preys: Res<Preys>,
-    mut depots: Query<(Entity, &Depot, &mut Patrol)>,
+    mut bases: Query<(Entity, &Base, &Site, &mut Patrol)>,
     mut guards: Query<(&mut Guard, &mut Brain, &Transform)>,
 ) {
     let dt = time.delta_secs();
-    for (base, depot, mut patrol) in &mut depots {
-        let loud = depot.loud;
+    for (base, state, site, mut patrol) in &mut bases {
+        let loud = state.loud;
         patrol.quiet_for += dt;
         let bodies: Vec<(u8, Vec3)> = guards
             .iter()
@@ -564,7 +551,11 @@ fn look(
                     let way = (to - eye).with_y(0.0).normalize_or(*ahead);
                     way.angle_between(*ahead) < cone
                 };
+                let fooled = !loud && site.kind == BaseKind::Checkpoint;
                 let sees = preys.now.iter().filter_map(|p| {
+                    if fooled && p.disguised && p.speed < checkpoint::CALM_SPEED {
+                        return None;
+                    }
                     let far = eye.distance(p.eye);
                     let mut range = match (loud, p.car, p.crouched) {
                         (true, ..) => SIGHT_LOUD,
@@ -572,7 +563,7 @@ fn look(
                         (_, None, true) => SIGHT * 0.55,
                         _ => SIGHT,
                     };
-                    if guard.number() == TOWER {
+                    if site.plan().is_up_there(guard.number()) {
                         range += 15.0;
                     }
                     if far > range || !(in_cone(p.eye) || far < 1.2) {
@@ -664,7 +655,6 @@ fn walk(
     brain: &mut Brain,
     at: &mut Transform,
     site: &Site,
-    nav: &Nav,
     space: &SpatialQuery,
     goal: Vec2,
     speed: f32,
@@ -673,7 +663,7 @@ fn walk(
     let here = site.on_plan(at.translation);
     if brain.goal.distance(goal) > 1.0 {
         brain.goal = goal;
-        brain.path = nav.path(here, goal);
+        brain.path = site.plan().nav.path(here, goal);
     }
     let Some(next) = brain.path.first().copied() else {
         // There, or there is no way.
@@ -683,7 +673,7 @@ fn walk(
     let step = (next - here).clamp_length_max(speed * dt);
     face(at, site.yaw(step.y.atan2(step.x) - FRAC_PI_2), 7.0, dt);
     let now = here + step;
-    let above = site.place(now, at.translation.y + 1.2);
+    let above = site.place(now, 0.0).with_y(at.translation.y + 1.2);
     let filter = SpatialQueryFilter::from_mask(Layer::Ground);
     let down = space.cast_ray(above, Dir3::NEG_Y, 6.0, true, &filter);
     at.translation = above - Vec3::Y * down.map_or(1.2, |hit| hit.distance);
@@ -699,11 +689,10 @@ fn walk(
 
 fn think(
     time: Res<Time>,
-    nav: Res<Nav>,
     space: SpatialQuery,
     mut preys: ResMut<Preys>,
     origin: Res<Origin>,
-    mut depots: Query<(&mut Depot, &Site)>,
+    mut bases: Query<(&mut Base, &Site)>,
     trucks: Query<&Transform, (With<Car>, Without<Guard>)>,
     mut guards: Query<(&Guard, &mut Brain, &mut Transform)>,
     mut players: Query<(&Player, &mut Wounds)>,
@@ -715,20 +704,21 @@ fn think(
         random(preys.dice, 3, 91)
     };
     for (guard, mut brain, mut at) in &mut guards {
-        let Ok((mut depot, site)) = depots.get_mut(brain.base) else {
+        let Ok((mut state, site)) = bases.get_mut(brain.base) else {
             continue;
         };
+        let plan = site.plan();
         let number = guard.number();
+        let fixed = plan.is_up_there(number);
         if brain.points <= 0.0 || guard.mood == Mood::Dead {
             // The tower's guard comes down with the tower.
-            if number == TOWER && depot.blown.contains(&true) && at.translation.y > 0.1 {
+            if fixed && state.blown.contains(&true) && at.translation.y > 0.1 {
                 at.translation.y = (at.translation.y - 7.0 * dt).max(0.0);
             }
             continue;
         }
         let brain = &mut *brain;
         brain.clock += dt;
-        let fixed = number == TOWER;
         if brain.aware >= 1.0 && brain.is_free() {
             brain.task = Task::Fight;
             brain.trigger = 0.55;
@@ -747,15 +737,15 @@ fn think(
                 }
             }
             Task::Post => {
-                let (corners, yaw) = POSTS.get(usize::from(number)).copied().unwrap_or(AT_GATE);
-                let yaw = site.yaw(yaw);
+                let post = plan.posts.get(usize::from(number)).unwrap_or(&plan.late);
+                let (corners, yaw) = (&post.walk, site.yaw(post.yaw));
                 let sweep = (brain.clock * 0.45 + f32::from(number) * 2.0).sin();
                 if brain.aware >= 0.3 {
                     let spot = brain.spot;
                     brain.turn_to(spot, brain.aware > 0.6);
                 } else if brain.rest > 0.0 {
                     brain.rest -= dt;
-                    let facing = yaw_to(at.translation, site.place(Vec2::new(75.0, 120.0), 0.0));
+                    let facing = yaw_to(at.translation, site.place(plan.heart, 0.0));
                     face(&mut at, facing + sweep * 0.5, 1.6, dt);
                 } else if fixed {
                     // Mostly the road, and now and then the rest.
@@ -765,7 +755,7 @@ fn think(
                     let far = site.on_plan(at.translation).distance(goal);
                     if corners.len() == 1 && far < 0.7 {
                         face(&mut at, yaw + sweep * 0.55, 1.2, dt);
-                    } else if walk(brain, &mut at, site, &nav, &space, goal, WALK, dt) {
+                    } else if walk(brain, &mut at, site, &space, goal, WALK, dt) {
                         brain.corner += 1;
                         brain.rest = if corners.len() == 2 { 2.6 } else { 1.2 };
                     }
@@ -793,7 +783,7 @@ fn think(
             Task::Search { left, speed } => {
                 let spot = site.on_plan(brain.spot);
                 let far = site.on_plan(at.translation).distance(spot);
-                let there = far < 1.5 || walk(brain, &mut at, site, &nav, &space, spot, speed, dt);
+                let there = far < 1.5 || walk(brain, &mut at, site, &space, spot, speed, dt);
                 if there {
                     let wanted = yaw_to(at.translation, brain.spot);
                     face(&mut at, wanted + (left * 1.4).sin() * 1.6, 2.5, dt);
@@ -808,7 +798,7 @@ fn think(
                             left: left - dt,
                             speed,
                         }
-                    } else if depot.loud {
+                    } else if state.loud {
                         // Somewhere else near by.
                         let r = Vec2::new(dice() - 0.5, dice() - 0.5) * 36.0;
                         brain.spot = site.on_ground(spot + r);
@@ -823,18 +813,19 @@ fn think(
                 }
             }
             Task::Alarm { left } => {
-                if depot.alarm != Alarm::Ready {
+                let alarm = plan.alarm.unwrap_or_default();
+                if state.alarm != Alarm::Ready {
                     brain.task = Task::Search {
                         left: 4.0,
                         speed: RUN,
                     };
-                } else if site.on_plan(at.translation).distance(depot::ALARM) < 0.9
-                    || walk(brain, &mut at, site, &nav, &space, depot::ALARM, RUN, dt)
+                } else if site.on_plan(at.translation).distance(alarm) < 0.9
+                    || walk(brain, &mut at, site, &space, alarm, RUN, dt)
                 {
                     face(&mut at, site.yaw(PI), 7.0, dt);
                     brain.task = Task::Alarm { left: left - dt };
                     if left <= 0.0 {
-                        depot.alarm = Alarm::Ringing;
+                        state.alarm = Alarm::Ringing;
                     }
                 }
             }
@@ -859,8 +850,7 @@ fn think(
                 };
                 // Between bursts, step aside.
                 if let Some(to) = brain.dodge {
-                    if walk(brain, &mut at, site, &nav, &space, to, RUN * 0.8, dt)
-                        || brain.trigger < 0.2
+                    if walk(brain, &mut at, site, &space, to, RUN * 0.8, dt) || brain.trigger < 0.2
                     {
                         brain.dodge = None;
                         brain.goal = Vec2::MAX;
@@ -900,7 +890,7 @@ fn think(
                     brain.trigger = 0.9 + dice() * 0.8;
                     let side = Vec2::new(dice() - 0.5, dice() - 0.5) * 9.0;
                     let to = site.on_plan(at.translation) + side;
-                    brain.dodge = (!fixed && nav.can_stand(to)).then_some(to);
+                    brain.dodge = (!fixed && plan.nav.can_stand(to)).then_some(to);
                 }
             }
         }
@@ -910,12 +900,12 @@ fn think(
 /// Shouts, the run for the alarm, and calming down again.
 fn call_out(
     time: Res<Time>,
-    mut depots: Query<(Entity, &mut Depot, &Site, &mut Patrol)>,
+    mut bases: Query<(Entity, &mut Base, &Site, &mut Patrol)>,
     mut guards: Query<(&Guard, &mut Brain, &Transform)>,
     mut shouts: MessageWriter<ToClients<Shout>>,
 ) {
     let dt = time.delta_secs();
-    for (base, mut depot, site, mut patrol) in &mut depots {
+    for (base, mut state, site, mut patrol) in &mut bases {
         // Only the guards of this base.
         let own = |b: &Brain| b.base == base;
         let mut called = None;
@@ -935,10 +925,10 @@ fn call_out(
             }
         }
         if let Some(spot) = called {
-            if !depot.loud {
+            if !state.loud {
                 patrol.runner_in = 1.5;
             }
-            depot.loud = true;
+            state.loud = true;
             patrol.spot = spot;
             patrol.quiet_for = 0.0;
             for (guard, mut brain, _) in guards.iter_mut().filter(|g| own(&g.1) && g.1.is_free()) {
@@ -955,11 +945,11 @@ fn call_out(
         }
         let mut ours = guards.iter().filter(|g| own(g.1)).peekable();
         let cleared = ours.peek().is_some() && ours.all(|g| g.0.mood == Mood::Dead);
-        if depot.cleared != cleared {
-            depot.cleared = cleared;
+        if state.cleared != cleared {
+            state.cleared = cleared;
         }
-        if depot.loud && (cleared || patrol.quiet_for > FORGET) {
-            depot.loud = false;
+        if state.loud && (cleared || patrol.quiet_for > FORGET) {
+            state.loud = false;
             for (_, mut brain, _) in guards.iter_mut().filter(|g| own(&g.1) && g.1.is_free()) {
                 brain.aware = 0.0;
                 brain.task = Task::Post;
@@ -968,7 +958,10 @@ fn call_out(
         let running = guards
             .iter()
             .any(|g| own(g.1) && g.0.mood != Mood::Dead && matches!(g.1.task, Task::Alarm { .. }));
-        if !depot.loud || depot.alarm != Alarm::Ready {
+        let Some(alarm) = site.plan().alarm else {
+            continue;
+        };
+        if !state.loud || state.alarm != Alarm::Ready {
             continue;
         }
         if running {
@@ -980,10 +973,12 @@ fn call_out(
         if patrol.runner_in <= 0.0 {
             let runner = guards
                 .iter_mut()
-                .filter(|g| own(&g.1) && g.0.mood != Mood::Dead && g.0.number() != TOWER)
+                .filter(|g| {
+                    own(&g.1) && g.0.mood != Mood::Dead && !site.plan().is_up_there(g.0.number())
+                })
                 .filter(|g| !matches!(g.1.task, Task::Ride(_)))
                 .min_by(|a, b| {
-                    let far = |t: &Transform| site.on_plan(t.translation).distance(depot::ALARM);
+                    let far = |t: &Transform| site.on_plan(t.translation).distance(alarm);
                     far(a.2).total_cmp(&far(b.2))
                 });
             if let Some((_, mut brain, _)) = runner {
@@ -1020,7 +1015,7 @@ fn tell(
 fn hear(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
-    depots: Query<(&Depot, &Site)>,
+    bases: Query<(&Base, &Site)>,
     mut guards: Query<
         (
             Entity,
@@ -1034,7 +1029,7 @@ fn hear(
 ) {
     let now = time.elapsed_secs_f64();
     for (entity, guard, news, motion, at) in &mut guards {
-        let base = depots.iter().find(|d| d.0.slot == guard.base());
+        let base = bases.iter().find(|d| d.0.slot == guard.base());
         let Some((_, site)) = base else { continue };
         let (Some(mut motion), Some(mut at)) = (motion, at) else {
             let view = news.view(site);

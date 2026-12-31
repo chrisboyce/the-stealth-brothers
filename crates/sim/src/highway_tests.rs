@@ -1,7 +1,7 @@
 //! Driving along the endless highway, alone and as two.
 
+use crate::base::Base;
 use crate::car::Pedals;
-use crate::depot::Depot;
 use crate::fleet::{Car, DriverInput, MySeat, Seat, SeatRequest};
 use crate::ground::{Ground, NextMap};
 use crate::guards::Guard;
@@ -133,7 +133,7 @@ fn a_car_can_drive_on_and_on_and_turn_back() {
             most_cars = most_cars.max(trip.count::<Car>());
             most_bodies = most_bodies.max(trip.count::<Collider>());
             let world = trip.0.world_mut();
-            woken.extend(world.query::<&Depot>().iter(world).map(|d| d.section));
+            woken.extend(world.query::<&Base>().iter(world).map(|d| d.section));
             assert!(world.resource::<MyView>().0.position.x.abs() < 1600.0);
         }
     }
@@ -252,7 +252,7 @@ impl Two {
         let world = self.app(i).world_mut();
         let mut out = Vec::new();
         for depot in world
-            .query::<&Depot>()
+            .query::<&Base>()
             .iter(world)
             .copied()
             .collect::<Vec<_>>()

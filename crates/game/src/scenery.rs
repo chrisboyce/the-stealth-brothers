@@ -612,6 +612,21 @@ pub fn landmark(kind: PropKind, fine: bool) -> Option<Part> {
             p.cube(BOARD_DARK, [1.1, 2.1, 0.3], [0.0, 2.2, -2.7]);
         }
         PropKind::Boat => {}
+        PropKind::Stop => {
+            // A warning: guards with a barrier ahead.
+            for x in [-0.95, 0.95] {
+                p.bar(DARK, [x, -0.6, 0.0], [x, 3.4, 0.0], 0.06);
+            }
+            p.cube(WHITE, [2.6, 2.0, 0.1], [0.0, 2.7, 0.0]);
+            let turn = Quat::from_rotation_x(FRAC_PI_2);
+            let face = |up: f32, z: f32| at(0.0, up, z).with_rotation(turn);
+            p.cone(RED, 0.72, 0.72, 0.06, 8, face(2.85, 0.07));
+            p.cube(WHITE, [1.05, 0.24, 0.08], [0.0, 2.85, 0.08]);
+            for i in 0..6 {
+                let x = -1.05 + i as f32 * 0.42;
+                p.cube([RED, WHITE][i % 2], [0.42, 0.2, 0.06], [x, 1.86, 0.04]);
+            }
+        }
         PropKind::Pole | PropKind::Billboard | PropKind::Sign { .. } => return None,
     }
     Some(p)

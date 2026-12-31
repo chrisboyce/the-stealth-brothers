@@ -5,8 +5,8 @@
 //! There it is still a solid body, held to its place by a spring, so that it
 //! gives way when rammed until the news of the crash has gone round.
 
+use crate::base::{Base, Site};
 use crate::car::{self, Pedals, Wheels};
-use crate::depot::{self, Depot, Site};
 use crate::ground::Land;
 use crate::ride::{Ride, ride};
 use crate::{Layer, course, land};
@@ -40,7 +40,7 @@ pub enum Seat {
 pub struct Car {
     /// Never two the same at one time.
     pub id: u8,
-    /// 0 and 1 are jeeps, some are in [`depot::CARS`], and the rest in
+    /// 0 and 1 are jeeps, some are in [`crate::base::Plan::cars`], and the rest in
     /// [`crate::ride`].
     pub look: u8,
     pub driver: Option<u8>,
@@ -477,8 +477,8 @@ fn park_at_bases(
     mut commands: Commands,
     origin: Res<Origin>,
     mut requests: MessageReader<ParkAgain>,
-    new: Query<Entity, Added<Depot>>,
-    sites: Query<&Site, With<Depot>>,
+    new: Query<Entity, Added<Base>>,
+    sites: Query<&Site, With<Base>>,
     old: Query<(Entity, &Car, Option<&Home>)>,
     net: Res<Net>,
 ) {
@@ -493,7 +493,7 @@ fn park_at_bases(
         for (entity, ..) in old.iter().filter(|c| c.2.is_some_and(|h| h.0 == base)) {
             commands.entity(entity).despawn();
         }
-        for (look, at, heading) in depot::CARS {
+        for (look, at, heading) in site.plan().cars.iter().copied() {
             // Not exactly on the ground, which may slope.
             let at = site.on_ground(at) + Vec3::Y * 0.2;
             if let Some(id) = ids.next() {

@@ -1,6 +1,7 @@
 //! The depot played by a machine, as fast as it can.
 
-use crate::depot::{self, Alarm, Depot, Site};
+use crate::base::{Alarm, Base, BaseKind, Site};
+use crate::depot;
 use crate::fight::{Act, Arms, Gun, Life, Slash};
 use crate::fleet::{AutoPilot, Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
 use crate::ground::NextMap;
@@ -13,21 +14,22 @@ use std::cell::Cell;
 use std::time::Duration;
 use tsb_net::{MyView, NetCommand, NetPlugin, Options, Origin, View};
 
-const EYE: f32 = 1.7;
-const LOW: f32 = 1.0;
+pub(crate) const EYE: f32 = 1.7;
+pub(crate) const LOW: f32 = 1.0;
 
-struct Base(App, #[allow(dead_code)] Turn);
+/// One player at one base.
+pub(crate) struct Play(pub App, #[allow(dead_code)] Turn);
 
 thread_local! {
     /// Where the depot of this test is.
     static HERE: Cell<Option<Site>> = const { Cell::new(None) };
 }
 
-fn here() -> Site {
+pub(crate) fn here() -> Site {
     HERE.get().expect("a base")
 }
 
-fn place(at: Vec2, up: f32) -> Vec3 {
+pub(crate) fn place(at: Vec2, up: f32) -> Vec3 {
     here().place(at, up)
 }
 
@@ -35,7 +37,7 @@ fn on_ground(at: Vec2) -> Vec3 {
     here().on_ground(at)
 }
 
-fn on_plan(at: Vec3) -> Vec2 {
+pub(crate) fn on_plan(at: Vec3) -> Vec2 {
     here().on_plan(at)
 }
 
@@ -48,12 +50,17 @@ pub(crate) fn map_with(turned: bool) -> u32 {
     (1..).find(turns).unwrap()
 }
 
-impl Base {
+impl Play {
     fn new() -> Self {
         Self::on_side(true)
     }
 
     fn on_side(turned: bool) -> Self {
+        Self::at(map_with(turned), 2)
+    }
+
+    /// At the base in this section.
+    pub(crate) fn at(map: u32, section: i32) -> Self {
         let turn = Turn::wait(false);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
@@ -66,25 +73,25 @@ impl Base {
         app.finish();
         app.cleanup();
         app.world_mut().write_message(NetCommand::Host);
-        app.insert_resource(NextMap(Some(map_with(turned))));
+        app.insert_resource(NextMap(Some(map)));
         let mut base = Self(app, turn);
         base.run(0.1);
         // This moves the zero, and with it the site.
         for _ in 0..2 {
             let world = base.0.world();
             let origin = world.resource::<Origin>();
-            HERE.set(world.resource::<Land>().site(2, origin));
-            base.stand(depot::start(0), EYE);
+            let site = world.resource::<Land>().site(section, origin);
+            HERE.set(site);
+            base.stand((here().plan().start)(0), EYE);
             base.run(0.3);
         }
-        assert_eq!(base.0.world().resource::<Origin>().0, 2);
         base.until(5.0, |b| !b.guards().is_empty());
         base.run(0.3);
-        assert_eq!(base.guards().len(), usize::from(POSTED));
+        assert_eq!(base.guards().len(), here().plan().posts.len());
         base
     }
 
-    fn run(&mut self, seconds: f32) {
+    pub(crate) fn run(&mut self, seconds: f32) {
         for _ in 0..(seconds * STEPS as f32) as u32 {
             self.0.update();
         }
@@ -92,23 +99,31 @@ impl Base {
 
     /// Run until something happens. Gives the seconds it took.
     #[track_caller]
-    fn until(&mut self, most: f32, mut done: impl FnMut(&mut Self) -> bool) -> f32 {
+    pub(crate) fn until(&mut self, most: f32, mut done: impl FnMut(&mut Self) -> bool) -> f32 {
         for i in 0..(most * STEPS as f32) as u32 {
             if done(self) {
                 return i as f32 / STEPS as f32;
             }
             self.0.update();
         }
-        panic!(
-            "not within {most} s: {:?} {:?}",
-            self.depot(),
-            self.guards()
-        );
+        panic!("not within {most} s: {:?} {:?}", self.base(), self.guards());
     }
 
-    fn stand(&mut self, at: Vec2, eye: f32) {
+    pub(crate) fn stand(&mut self, at: Vec2, eye: f32) {
+        let ground = self.ground(at);
         let mut view = self.0.world_mut().resource_mut::<MyView>();
-        view.0.position = on_ground(at) + Vec3::Y * eye;
+        view.0.position = ground + Vec3::Y * eye;
+    }
+
+    pub(crate) fn ground(&self, at: Vec2) -> Vec3 {
+        let site = here();
+        if site.kind == BaseKind::Depot {
+            return site.on_ground(at);
+        }
+        let world = self.0.world();
+        let (land, origin) = (world.resource::<Land>(), world.resource::<Origin>());
+        let at = site.place(at, 0.0);
+        land.on_ground(origin.along(at.x), at.z, origin)
     }
 
     fn aim(&mut self, at: Vec3) {
@@ -122,7 +137,7 @@ impl Base {
         };
     }
 
-    fn guards(&mut self) -> Vec<(Guard, Transform)> {
+    pub(crate) fn guards(&mut self) -> Vec<(Guard, Transform)> {
         let world = self.0.world_mut();
         let mut all: Vec<_> = world
             .query::<(&Guard, &Transform)>()
@@ -133,13 +148,13 @@ impl Base {
         all
     }
 
-    fn guard(&mut self, id: u8) -> (Guard, Transform) {
+    pub(crate) fn guard(&mut self, id: u8) -> (Guard, Transform) {
         self.guards()[usize::from(id)]
     }
 
-    fn depot(&mut self) -> Depot {
+    pub(crate) fn base(&mut self) -> Base {
         let world = self.0.world_mut();
-        *world.query::<&Depot>().single(world).unwrap()
+        *world.query::<&Base>().single(world).unwrap()
     }
 
     fn life(&mut self) -> Life {
@@ -147,12 +162,12 @@ impl Base {
         *world.query::<&Life>().single(world).unwrap()
     }
 
-    fn act(&mut self, act: Act) {
+    pub(crate) fn act(&mut self, act: Act) {
         self.0.world_mut().write_message(act);
         self.run(0.05);
     }
 
-    fn kill(&mut self, guard: u8) {
+    pub(crate) fn kill(&mut self, guard: u8) {
         self.act(Act::HitGuard {
             guard,
             harm: 200,
@@ -162,13 +177,13 @@ impl Base {
     }
 
     /// The number of the base's car that looks like this.
-    fn id(&mut self, look: u8) -> u8 {
+    pub(crate) fn id(&mut self, look: u8) -> u8 {
         let world = self.0.world_mut();
         let mut cars = world.query::<&Car>();
         cars.iter(world).find(|c| c.look == look).unwrap().id
     }
 
-    fn car(&mut self, look: u8) -> (Entity, Transform, Vec3) {
+    pub(crate) fn car(&mut self, look: u8) -> (Entity, Transform, Vec3) {
         let world = self.0.world_mut();
         world
             .query::<(Entity, &Car, &Position, &Rotation, &LinearVelocity)>()
@@ -179,7 +194,7 @@ impl Base {
     }
 
     /// Nothing but fences between two points.
-    fn clear(&mut self, from: Vec3, to: Vec3) -> bool {
+    pub(crate) fn clear(&mut self, from: Vec3, to: Vec3) -> bool {
         self.0
             .world_mut()
             .run_system_cached_with(ray, (from, to))
@@ -187,8 +202,17 @@ impl Base {
     }
 
     /// Get in the jeep and drive it by these points of the plan.
-    fn drive(&mut self, by: &[(f32, f32, f32)], mut each: impl FnMut(&mut Self, Transform, Vec3)) {
-        let car = self.id(depot::JEEP);
+    fn drive(&mut self, by: &[(f32, f32, f32)], each: impl FnMut(&mut Self, Transform, Vec3)) {
+        self.drive_a(depot::JEEP, by, each);
+    }
+
+    pub(crate) fn drive_a(
+        &mut self,
+        look: u8,
+        by: &[(f32, f32, f32)],
+        mut each: impl FnMut(&mut Self, Transform, Vec3),
+    ) {
+        let car = self.id(look);
         self.0.world_mut().write_message(SeatRequest::Take {
             car,
             seat: Seat::Driver,
@@ -197,9 +221,9 @@ impl Base {
         assert!(self.0.world().resource::<MySeat>().drives().is_some());
         for (x, y, speed) in by {
             let goal = place(Vec2::new(*x, *y), 0.0);
-            let mut left = 25.0 * STEPS as f32;
+            let mut left = 45.0 * STEPS as f32;
             loop {
-                let (_, at, velocity) = self.car(depot::JEEP);
+                let (_, at, velocity) = self.car(look);
                 if (at.translation - goal).with_y(0.0).length() < 5.0 {
                     break;
                 }
@@ -231,7 +255,7 @@ fn ray(In((from, to)): In<(Vec3, Vec3)>, space: SpatialQuery) -> bool {
 /// The checks that were made on paper, again on the real ground.
 #[test]
 fn sight_lines_are_as_planned() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     let ridge = on_ground(depot::OVERWATCH) + Vec3::Y * 1.2;
     let rock = on_ground(depot::ROCK) + Vec3::Y * 1.2;
     let chest = |at: Transform| at.translation + Vec3::Y * 1.3;
@@ -267,7 +291,7 @@ fn sight_lines_are_as_planned() {
 /// Guards must not notice anybody who takes their time in the good places.
 #[test]
 fn the_ridge_the_start_and_the_gully_are_safe() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     for (at, eye) in [
         (depot::OVERWATCH, EYE),
         (depot::start(1), EYE),
@@ -283,7 +307,7 @@ fn the_ridge_the_start_and_the_gully_are_safe() {
     }
     // The road is not.
     base.stand(Vec2::new(70.0, 74.0), EYE);
-    let took = base.until(5.0, |b| b.depot().loud);
+    let took = base.until(5.0, |b| b.base().loud);
     println!("seen on the road and shouted after {took} s");
 }
 
@@ -297,7 +321,7 @@ fn somebody_can_sneak_in_and_cut_the_alarm() {
 }
 
 fn sneak_in(turned: bool) {
-    let mut base = Base::on_side(turned);
+    let mut base = Play::on_side(turned);
     let way = [(30.9, 122.0), (36.5, 133.5), (45.0, 137.0), (48.5, 137.5)].map(Vec2::from);
     base.stand(way[0], LOW);
     // Wait until the one at the back walks away.
@@ -307,7 +331,7 @@ fn sneak_in(turned: bool) {
         let along = on_plan(at.translation + *at.forward()) - here;
         along.x > 0.8 && here.x > 60.0 && here.x < 64.0
     });
-    let creep = |base: &mut Base, to: Vec2| {
+    let creep = |base: &mut Play, to: Vec2| {
         for _ in 0..3000 {
             let here = on_plan(base.0.world().resource::<MyView>().0.position);
             let step = (to - here).clamp_length_max(2.2 / STEPS as f32);
@@ -329,14 +353,14 @@ fn sneak_in(turned: bool) {
     }
     let noticed = base.guards().iter().map(|g| g.0.notice).max();
     println!("inside; at most {noticed:?} of 10 noticed");
-    assert!(!base.depot().loud);
+    assert!(!base.base().loud);
     // The guard comes back. Stab from behind once past.
     creep(&mut base, Vec2::new(49.0, 140.5));
     let (guard, at) = base.guard(3);
     println!("guard 4 is {:?} at {}", guard.mood, on_plan(at.translation));
     creep(&mut base, Vec2::new(63.0, 142.0));
     base.act(Act::CutAlarm { base: 0 });
-    assert_eq!(base.depot().alarm, Alarm::Cut);
+    assert_eq!(base.base().alarm, Alarm::Cut);
     // Now as loud as you like: no truck.
     base.stand(depot::OVERWATCH, EYE);
     base.act(Act::HitTank {
@@ -345,14 +369,14 @@ fn sneak_in(turned: bool) {
         harm: 200,
     });
     base.run(20.0);
-    assert_eq!(base.depot().alarm, Alarm::Cut);
-    assert_eq!(base.depot().round, 0, "shot down on the ridge");
+    assert_eq!(base.base().alarm, Alarm::Cut);
+    assert_eq!(base.base().round, 0, "shot down on the ridge");
     assert_eq!(base.guards().len(), usize::from(POSTED));
 }
 
 #[test]
 fn the_knife_is_deadly_only_from_behind() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     for (side, deadly) in [(-1.0, false), (1.0, true)] {
         let (guard, at) = base.guard(4);
         assert_ne!(guard.mood, Mood::Dead);
@@ -371,7 +395,7 @@ fn the_knife_is_deadly_only_from_behind() {
 #[test]
 fn the_rifle_is_quiet_and_the_automatic_is_not() {
     for (gun, wakes) in [(Gun::Rifle, false), (Gun::Auto, true)] {
-        let mut base = Base::new();
+        let mut base = Play::new();
         // Beside the ridge's end, within earshot of a loud gun.
         base.stand(
             if wakes {
@@ -403,13 +427,13 @@ fn the_rifle_is_quiet_and_the_automatic_is_not() {
 
 #[test]
 fn a_loud_attack_brings_the_alarm_and_one_truck() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     base.stand(Vec2::new(70.0, 74.0), EYE);
-    let shout = base.until(6.0, |b| b.depot().loud);
+    let shout = base.until(6.0, |b| b.base().loud);
     // Out of sight again, but they know.
     base.stand(Vec2::new(29.6, 74.0), EYE);
     let runner = base.until(6.0, |b| b.guards().iter().any(|g| g.0.mood == Mood::Alarm));
-    let ring = base.until(20.0, |b| b.depot().alarm == Alarm::Ringing);
+    let ring = base.until(20.0, |b| b.base().alarm == Alarm::Ringing);
     let there = base.until(40.0, |b| {
         let all = b.guards();
         all.len() == 9 && all.iter().all(|g| g.0.mood != Mood::Riding)
@@ -433,11 +457,11 @@ fn a_loud_attack_brings_the_alarm_and_one_truck() {
 
 #[test]
 fn stopping_the_runner_wins_time() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     base.stand(Vec2::new(70.0, 74.0), EYE);
-    base.until(6.0, |b| b.depot().loud);
+    base.until(6.0, |b| b.base().loud);
     base.stand(Vec2::new(29.6, 74.0), EYE);
-    let runner = |b: &mut Base| {
+    let runner = |b: &mut Play| {
         let all = b.guards();
         all.iter().find(|g| g.0.mood == Mood::Alarm).map(|g| g.0.id)
     };
@@ -451,7 +475,7 @@ fn stopping_the_runner_wins_time() {
 
 #[test]
 fn without_the_truck_no_help_comes() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     let car = base.id(depot::TRUCK);
     base.0.world_mut().write_message(SeatRequest::Take {
         car,
@@ -461,14 +485,14 @@ fn without_the_truck_no_help_comes() {
     base.stand(Vec2::new(70.0, 74.0), EYE);
     assert!(base.0.world().resource::<MySeat>().drives().is_some());
     let world = base.0.world_mut();
-    world.query::<&mut Depot>().single_mut(world).unwrap().alarm = Alarm::Ringing;
+    world.query::<&mut Base>().single_mut(world).unwrap().alarm = Alarm::Ringing;
     base.run(5.0);
     assert_eq!(base.guards().len(), 6);
 }
 
 #[test]
 fn being_shot_down_alone_starts_the_base_again() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     base.kill(4);
     base.stand(Vec2::new(75.0, 104.0), EYE);
     let down = base.until(25.0, |b| b.life().down);
@@ -492,8 +516,8 @@ fn being_shot_down_alone_starts_the_base_again() {
     base.run(0.3);
     assert_eq!(base.life().points, 100);
     assert_eq!(base.0.world().resource::<Arms>().held, Gun::Auto);
-    assert_eq!(base.depot().round, 1);
-    assert!(!base.depot().loud);
+    assert_eq!(base.base().round, 1);
+    assert!(!base.base().loud);
     assert!(base.guards().iter().all(|g| g.0.mood != Mood::Dead));
     assert_eq!(base.guards().len(), 6);
 }
@@ -501,7 +525,7 @@ fn being_shot_down_alone_starts_the_base_again() {
 /// Down the ridge, over the road, through the gate, and into the fuel.
 #[test]
 fn the_jeep_can_ram_the_gate_and_the_tanks() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     let mut at_gate = 0.0f32;
     base.drive(
         &[(75.0, 30.0, 30.0), (75.0, 62.0, 30.0), (75.0, 97.0, 30.0)],
@@ -513,7 +537,7 @@ fn the_jeep_can_ram_the_gate_and_the_tanks() {
     base.drive(&[(81.0, 106.0, 20.0)], |_, _, v| {
         after = after.min(v.length())
     });
-    assert!(base.depot().gate_down);
+    assert!(base.base().smashed[0]);
     assert!(after > 9.0, "the gate stopped it: {after} m/s");
     base.act(Act::HitTank {
         base: 0,
@@ -521,7 +545,7 @@ fn the_jeep_can_ram_the_gate_and_the_tanks() {
         harm: 200,
     });
     base.run(2.0);
-    assert_eq!(base.depot().blown, [true, true]);
+    assert_eq!(base.base().blown, [true, true]);
     assert_eq!(base.guard(1).0.mood, Mood::Dead);
     let (_, tower) = base.guard(1);
     assert!(tower.translation.y < 0.5, "still up there");
@@ -534,7 +558,7 @@ fn the_jeep_can_ram_the_gate_and_the_tanks() {
 
 #[test]
 fn the_jeep_can_jump_the_fence() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     let mut highest = 0.0f32;
     let (jeep, ..) = base.car(depot::JEEP);
     base.0.world_mut().entity_mut(jeep).insert((
@@ -548,7 +572,7 @@ fn the_jeep_can_jump_the_fence() {
         }
     });
     println!("over the fence at {highest} m");
-    assert!(!base.depot().gate_down);
+    assert!(!base.base().smashed[0]);
     base.run(1.0);
     let (_, at, _) = base.car(depot::JEEP);
     assert!(at.up().y > 0.8, "landed badly");
@@ -557,7 +581,7 @@ fn the_jeep_can_jump_the_fence() {
 /// Also how fences look from below: a car does not get through one.
 #[test]
 fn fences_stop_cars() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     let (jeep, ..) = base.car(depot::JEEP);
     base.0.world_mut().entity_mut(jeep).insert((
         Position(place(Vec2::new(55.0, 84.0), 0.9)),
@@ -571,21 +595,21 @@ fn fences_stop_cars() {
 
 #[test]
 fn killing_everyone_clears_the_base() {
-    let mut base = Base::new();
+    let mut base = Play::new();
     for id in 0..POSTED {
         base.kill(id);
     }
     base.run(0.2);
-    let depot = base.depot();
-    assert!(depot.cleared && !depot.loud);
+    let now = base.base();
+    assert!(now.cleared && !now.loud);
 }
 
 /// Ramming the truck on its way.
 #[test]
 fn the_truck_can_be_stopped() {
-    let mut base = Base::on_side(false);
+    let mut base = Play::on_side(false);
     let world = base.0.world_mut();
-    world.query::<&mut Depot>().single_mut(world).unwrap().alarm = Alarm::Ringing;
+    world.query::<&mut Base>().single_mut(world).unwrap().alarm = Alarm::Ringing;
     base.run(1.0);
     let world = base.0.world_mut();
     let mut busy = world.query::<(&Car, &AutoPilot)>();

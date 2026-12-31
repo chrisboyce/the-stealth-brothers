@@ -8,7 +8,9 @@
 //! begins.
 
 use crate::autopilot;
+use crate::base::{Base, BaseKind, Site};
 use crate::car::{Pedals, RIDE_HEIGHT, Wheels};
+use crate::checkpoint;
 use crate::course::{self, random};
 use crate::fight::Noise;
 use crate::fleet::{self, AutoPilot, Car, CarSystems, CarView, Knocks, MoveCars};
@@ -139,6 +141,12 @@ impl Civ {
         self.panic > 0.0 && self.mood > 0.45
     }
 }
+
+/// This far before a checkpoint, people get in line, and drive slowly through
+/// the last part.
+const QUEUE: f32 = 160.0;
+const CREEP: f32 = 45.0;
+const CREEP_SPEED: f32 = 9.0;
 
 /// Seconds between two decisions.
 const THINK: f32 = 0.1;
@@ -413,6 +421,7 @@ fn decide(
     land: Res<Land>,
     origin: Res<Origin>,
     all: Query<(Entity, &Car, &Transform, &LinearVelocity)>,
+    bases: Query<(&Base, &Site)>,
     mut civs: Query<(Entity, &Car, &Transform, &LinearVelocity, &mut Civ)>,
     mut horns: MessageWriter<ToClients<Horn>>,
 ) {
@@ -464,7 +473,28 @@ fn decide(
         }
         let along = origin.along(at.translation.x);
         let speed = velocity.length();
-        let hoots = think(civ, car.ride(), &land, entity, along, at, speed, &things);
+        // Metres from the nose to the barrier ahead, and whether it is shut.
+        let bar = bases.iter().find_map(|(base, site)| {
+            if site.kind != BaseKind::Checkpoint {
+                return None;
+            }
+            let (far, i) = checkpoint::to_barrier(site, at.translation, civ.forwards);
+            let shut = !base.smashed[i] && !base.lifted[i];
+            (-15.0..QUEUE)
+                .contains(&far)
+                .then_some((far - car.ride().half.y, shut))
+        });
+        let hoots = think(
+            civ,
+            car.ride(),
+            &land,
+            entity,
+            along,
+            at,
+            speed,
+            &things,
+            bar,
+        );
         if hoots && civ.hoot == 0.0 {
             civ.hoot = 2.5 + 3.0 * civ.mood;
             horns.write(ToClients {
@@ -486,7 +516,12 @@ fn think(
     at: &Transform,
     speed: f32,
     things: &[Thing],
+    bar: Option<(f32, bool)>,
 ) -> bool {
+    // Nobody lets others by or overtakes in line for a checkpoint.
+    if bar.is_some() {
+        (civ.pull, civ.pass) = (0.0, 0.0);
+    }
     let way = civ.way();
     let lane = |along: f64| land.lane(along, civ.forwards);
     let off = way * (at.translation.z - lane(along));
@@ -504,7 +539,9 @@ fn think(
         line += (civ.clock * 3.0 + civ.mood * 9.0).sin() * 0.9;
         hoots = true;
     } else if civ.panic > 0.0 {
-        civ.pull = civ.pull.max(0.5);
+        if bar.is_none() {
+            civ.pull = civ.pull.max(0.5);
+        }
         civ.polite = false;
         hoots = civ.panic > 5.0;
     }
@@ -572,10 +609,10 @@ fn think(
         let on_foot = thing.car.is_none();
         if theirs < 1.0 && gap < 7.0 {
             civ.hold = true;
-            patient = false;
+            patient = bar.is_some();
         }
         let slow = theirs < civ.pace - 3.0;
-        if slow && !on_foot && civ.pass == 0.0 && civ.pull == 0.0 && gap < 32.0 {
+        if bar.is_none() && slow && !on_foot && civ.pass == 0.0 && civ.pull == 0.0 && gap < 32.0 {
             let clear = things.iter().all(|o| {
                 let (f, theirs) = (ahead_of(o), speed_of(o));
                 let beside = (off_of(o) - other_side).abs() < 3.0;
@@ -585,6 +622,20 @@ fn think(
             // Not around a bend.
             if clear && bend > 17.0 {
                 civ.pass = 3.0;
+            }
+        }
+    }
+    if let Some((far, shut)) = bar {
+        if far < CREEP {
+            top = top.min(CREEP_SPEED);
+        }
+        let left = far - checkpoint::STOP;
+        // Too late for whoever is already under it.
+        if shut && far > -1.0 {
+            top = top.min((5.0 * left.max(0.0)).sqrt());
+            if left < 1.0 {
+                top = 0.0;
+                civ.hold = true;
             }
         }
     }

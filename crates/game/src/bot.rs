@@ -24,8 +24,9 @@ use tsb_net::{
     LocalPlayer, MyView, Net, NetCommand, NetPlugin, Options, Origin, PeerStatus, Phase, Player,
     Reach, Shown, View, WorldTime, route,
 };
+use tsb_sim::base::{Base, BaseKind, Site};
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
-use tsb_sim::depot::{self, Depot, Site};
+use tsb_sim::depot;
 use tsb_sim::fight::{Arms, Gun, Life};
 use tsb_sim::guards::{Guard, Mood};
 use tsb_sim::range::{Aim, BOARD, Struck, TargetPlaces, Trigger};
@@ -340,6 +341,7 @@ fn cover(
     let site = sites
         .iter()
         .copied()
+        .filter(|s| s.kind == BaseKind::Depot)
         .min_by(|a, b| {
             friend(a.on_ground(depot::GULLY[0])).total_cmp(&friend(b.on_ground(depot::GULLY[0])))
         })
@@ -390,7 +392,7 @@ fn report(
     seat: Res<MySeat>,
     cars: Query<(&Car, &Transform, &avian3d::prelude::LinearVelocity)>,
     targets: Query<&Targets>,
-    depot: Query<&Depot>,
+    bases: Query<&Base>,
     guards: Query<&Guard>,
     lives: Query<(&Player, &Life)>,
     mut next: Local<f32>,
@@ -425,15 +427,15 @@ fn report(
             others.iter().map(|s| s.0.position).collect::<Vec<_>>(),
         );
     }
-    for depot in &depot {
-        let guards = || guards.iter().filter(|g| g.base() == depot.slot);
+    for base in &bases {
+        let guards = || guards.iter().filter(|g| g.base() == base.slot);
         let up = guards().filter(|g| g.mood != Mood::Dead).count();
         let lives: Vec<_> = lives
             .iter()
             .map(|l| (l.0.id, l.1.points, l.1.down))
             .collect();
         info!(
-            "bot: {up} of {} guards up; {depot:?}; players {lives:?}",
+            "bot: {up} of {} guards up; {base:?}; players {lives:?}",
             guards().count()
         );
     }

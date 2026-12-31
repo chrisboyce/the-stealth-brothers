@@ -17,8 +17,10 @@ use bevy::winit::WinitPlugin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tsb_net::{NetCommand, NetPlugin, Origin};
+use tsb_sim::base::BaseKind;
 use tsb_sim::biome::Biome;
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
+use tsb_sim::checkpoint;
 use tsb_sim::course::Plant;
 use tsb_sim::depot as plan;
 use tsb_sim::fight::{Act, Arms, Gun};
@@ -35,7 +37,7 @@ use tsb_sim::{
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 88] = [
+const SCRIPT: [(u32, &str, Scene); 97] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -236,6 +238,16 @@ const SCRIPT: [(u32, &str, Scene); 88] = [
     (9640, "base-4-coast-a", Scene::Base(Biome::Coast, 0)),
     (9680, "base-4-coast-b", Scene::Base(Biome::Coast, 1)),
     (9720, "base-4-coast-c", Scene::Base(Biome::Coast, 2)),
+    // The first checkpoint. Cars are waiting at it in some of them.
+    (9840, "stop-1-above", Scene::Checkpoint(0)),
+    (9880, "stop-2-ridge", Scene::Checkpoint(1)),
+    (9920, "stop-3-road", Scene::Checkpoint(2)),
+    (9960, "stop-4-booth", Scene::Checkpoint(3)),
+    (10000, "stop-5-track", Scene::Checkpoint(4)),
+    (10060, "stop-6-broken", Scene::Checkpoint(5)),
+    (10200, "stop-7-desert", Scene::Lookout(Biome::Desert)),
+    (10320, "stop-8-mountain", Scene::Lookout(Biome::Mountain)),
+    (10440, "stop-9-coast", Scene::Lookout(Biome::Coast)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -262,6 +274,10 @@ enum Scene {
     Biome(Biome, View),
     /// The first depot there, from one of [`BASE_VIEWS`].
     Base(Biome, usize),
+    /// From one of [`STOP_VIEWS`].
+    Checkpoint(usize),
+    /// Down from the ridge at the first one there.
+    Lookout(Biome),
     /// A car through one of these, or through corn.
     Smash(Option<LooseKind>),
     Corn(f32),
@@ -286,6 +302,16 @@ const BASE_VIEWS: [(Vec2, f32, Vec2); 3] = [
     (Vec2::new(10.0, -20.0), 45.0, Vec2::new(85.0, 90.0)),
     (Vec2::new(44.0, 12.0), 0.0, Vec2::new(75.0, 110.0)),
     (Vec2::new(78.0, 70.0), 0.0, Vec2::new(66.0, 108.0)),
+];
+
+/// The same on the checkpoint's.
+const STOP_VIEWS: [(Vec2, f32, Vec2); 6] = [
+    (Vec2::new(-70.0, -60.0), 45.0, Vec2::new(0.0, 30.0)),
+    (checkpoint::OVERWATCH, 0.0, Vec2::ZERO),
+    (Vec2::new(-34.0, -4.0), 0.0, Vec2::new(0.0, 2.0)),
+    (Vec2::new(-5.0, -9.5), 0.0, Vec2::new(4.0, 8.0)),
+    (Vec2::new(-60.0, 108.0), 0.0, Vec2::new(20.0, 100.0)),
+    (Vec2::new(-19.0, -8.0), 0.0, Vec2::new(2.0, 0.0)),
 ];
 
 /// Where [`Scene::Vehicle`] is along the road.
@@ -581,7 +607,7 @@ fn act(
         }
         Scene::Boom => {
             if frame + 40 == *due {
-                acts.write(Act::SmashGate { base: 0 });
+                acts.write(Act::SmashGate { base: 0, gate: 0 });
                 acts.write(Act::HitTank {
                     base: 0,
                     tank: 0,
@@ -612,11 +638,40 @@ fn act(
             }
             let site = (0..400)
                 .filter_map(|k| land.site(k, &origin))
-                .find(|s| s.biome == *biome);
+                .find(|s| s.kind == BaseKind::Depot && s.biome == *biome);
             let (from, up, to) = BASE_VIEWS[*view];
             for mut fp in &mut players {
                 if let Some(site) = site {
                     fp.put(site.on_ground(from) + Vec3::Y * up, site.on_ground(to));
+                }
+            }
+            None
+        }
+        Scene::Checkpoint(_) | Scene::Lookout(_) => {
+            if seat.0.is_some() {
+                requests.write(SeatRequest::Leave);
+            }
+            let (biome, view) = match scene {
+                Scene::Lookout(biome) => (Some(*biome), 1),
+                Scene::Checkpoint(view) => (None, *view),
+                _ => unreachable!(),
+            };
+            let mut sites = (0..400).filter_map(|k| land.site(k, &origin));
+            let site = sites
+                .find(|s| s.kind == BaseKind::Checkpoint && biome.is_none_or(|b| s.biome == b));
+            let (from, up, to) = STOP_VIEWS[view];
+            if view == 5 && frame + 25 == *due {
+                for gate in 0..2 {
+                    acts.write(Act::SmashGate { base: 0, gate });
+                }
+            }
+            for mut fp in &mut players {
+                if let Some(site) = site {
+                    let on = |at: Vec2| {
+                        let at = site.place(at, 0.0);
+                        land.on_ground(origin.along(at.x), at.z, &origin)
+                    };
+                    fp.put(on(from) + Vec3::Y * up, on(to) + Vec3::Y);
                 }
             }
             None

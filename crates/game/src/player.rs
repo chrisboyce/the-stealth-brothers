@@ -7,8 +7,8 @@ use crate::model;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, Shift, Shifting, Shown, View};
+use tsb_sim::base::{Alarm, Base, BaseKind, Site};
 use tsb_sim::car::{Pedals, RIDE_HEIGHT};
-use tsb_sim::depot::{self, Alarm, Depot, Site};
 use tsb_sim::fight::{self, Act, Arms, Gun, Life, Slash};
 use tsb_sim::fleet::{CarSystems, SLOW};
 use tsb_sim::ground::Map;
@@ -285,7 +285,13 @@ fn go_to(
             let here = fp.feet;
             let base = sites.iter().find(|s| s.is_near(here));
             Some(match base {
-                Some(site) => (site.start(me.id), site.yaw(0.0)),
+                Some(site) => {
+                    let facing = match site.kind {
+                        BaseKind::Depot => 0.0,
+                        BaseKind::Checkpoint => std::f32::consts::PI,
+                    };
+                    (land.start_at(site, me.id, &origin), site.yaw(facing))
+                }
                 None => (land.beside_road(origin.along(here.x), &origin), AHEAD),
             })
         }
@@ -444,7 +450,7 @@ fn buttons(
     seat: Res<MySeat>,
     gamepads: Query<&Gamepad>,
     cars: Query<(&Car, &Transform, &Wheels)>,
-    depots: Query<(&Depot, &Site)>,
+    bases: Query<(&Base, &Site)>,
     lives: Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
     players: Query<&FirstPerson>,
     time: Res<Time>,
@@ -495,7 +501,7 @@ fn buttons(
             None => {
                 let feet = players.single().map_or(Vec3::ZERO, |fp| fp.feet);
                 if !lives.iter().any(|l| l.3 && l.1.down) {
-                    offer = nearest_use(feet, &depots, &lives)
+                    offer = nearest_use(feet, &bases, &lives)
                         .or_else(|| nearest_seat(feet, &cars).map(|(c, s)| Offer::Seat(c, s)));
                 }
                 if pressed(GamepadButton::West) {
@@ -538,7 +544,7 @@ fn buttons(
 /// What can be used from here, the most urgent first.
 fn nearest_use(
     feet: Vec3,
-    depots: &Query<(&Depot, &Site)>,
+    bases: &Query<(&Base, &Site)>,
     lives: &Query<(&Player, &Life, Option<&Shown>, Has<LocalPlayer>)>,
 ) -> Option<Offer> {
     let near = |at: Vec3| {
@@ -551,13 +557,16 @@ fn nearest_use(
     if let Some((friend, ..)) = friend {
         return Some(Offer::Revive(friend.id));
     }
-    let (depot, site) = depots.iter().find(|d| d.1.distance(feet) < 1.0)?;
-    if depot.alarm == Alarm::Ready && near(site.place(depot::ALARM, 0.0)) {
-        return Some(Offer::CutAlarm(depot.slot));
+    let (base, site) = bases.iter().find(|d| d.1.distance(feet) < 1.0)?;
+    let plan = site.plan();
+    let alarm = plan.alarm.filter(|_| base.alarm == Alarm::Ready);
+    if alarm.is_some_and(|at| near(site.place(at, 0.0))) {
+        return Some(Offer::CutAlarm(base.slot));
     }
-    (0..2)
-        .find(|i| !depot.opened[*i] && near(site.place(depot::STASHES[*i], 0.0)))
-        .map(|i| Offer::Stash(depot.slot, i as u8))
+    let mut stashes = plan.stashes.iter().enumerate();
+    stashes
+        .find(|(i, at)| !base.opened[*i] && near(site.place(**at, 0.0)))
+        .map(|(i, _)| Offer::Stash(base.slot, i as u8))
 }
 
 /// Swap guns, the knife, crouch, jump and run.

@@ -7,7 +7,7 @@ use bevy::audio::{AudioSource, PlaybackMode, Volume};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use tsb_net::Net;
-use tsb_sim::depot::{self, Alarm, Depot, Site};
+use tsb_sim::base::{Alarm, Base, Site};
 use tsb_sim::fight::{Boom, Gun, Slash};
 use tsb_sim::fleet::Effort;
 use tsb_sim::guards::{Guard, Shout};
@@ -452,16 +452,16 @@ fn ring(
     time: Res<Time>,
     net: Res<Net>,
     paused: Res<Time<Virtual>>,
-    depots: Query<(&Depot, &Site)>,
+    bases: Query<(&Base, &Site)>,
     ear: Query<&Transform, With<Camera3d>>,
     mut rung: Local<f32>,
     mut siren: Query<&mut AudioSink, With<Siren>>,
 ) {
     let ear = ear.single().map_or(Vec3::ZERO, |t| t.translation);
     // The closest one, if there are two.
-    let ringing = depots.iter().filter(|d| d.0.alarm == Alarm::Ringing);
+    let ringing = bases.iter().filter(|d| d.0.alarm == Alarm::Ringing);
     let bell = ringing
-        .map(|d| d.1.place(depot::ALARM, 2.0))
+        .filter_map(|b| Some(b.1.place(b.1.plan().alarm?, 2.0)))
         .min_by(|a, b| a.distance(ear).total_cmp(&b.distance(ear)));
     *rung = if bell.is_some() {
         *rung + time.delta_secs()

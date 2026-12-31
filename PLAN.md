@@ -399,7 +399,7 @@ Chosen by Chris (option "A"), after the highway is proven on the Decks and befor
 How it works:
 
 - One shader (`surface.wesl`) draws every model: paint chips, rust, wood grain, camouflage and sand, at the half wear Chris chose. A model says what each piece is made of. The pattern comes from one small picture made at the start.
-- Things have a plain and a rounder model (`detail.rs`). The rounder one shows when a thing looks big enough, about 22 m away by eye and further through the scope.
+- Things have a plain and a rounder model (`detail.rs`). The rounder one shows when a thing looks big enough, about 34 m away by eye and further through the scope. Crops have three models. One fades into the other (`fade.rs`), and nothing pops (2026-12-31, after Chris saw it on the corn).
 - Not in yet, from the same browser demo: contact shading, sky light, marks, clutter, air.
 
 - [x] The new look is in the game
@@ -458,8 +458,28 @@ How it works:
 - [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures highway` at top speed in traffic, CDeck and ODeck: middle frame 5.7 and 5.8 ms, 99% under 7.7; about 0.8 ms more than without traffic. The few single frames of 20 to 80 ms are mostly the pictures being saved; one of about 57 ms, a few seconds in, comes without traffic too
 - [x] Bots, one on CDeck and one on `fun-time`, down the highway together for a minute: the host sent about 6 kB/s, 0% loss, no errors
 - [ ] Holds 60 fps on both Decks in traffic (Chris)
-- [ ] Chris likes how strangers drive and react, and the vehicles to borrow
-- [ ] **[2 Decks]** Both see the same traffic, one rides along while the other drives, and M5c's check of the land and the things knocked over
+- [x] Chris likes how strangers drive and react, and the vehicles to borrow (Chris, 2026-12-31: "Traffic is great!", "Grabbing vehicles worked a treat")
+- [x] **[2 Decks]** Both see the same traffic (Chris, 2026-12-31, over local Wi-Fi: "very smooth and consistent between decks")
+- [ ] **[2 Decks]** One rides along while the other drives, and M5c's check of the land and the things knocked over
+
+#### M6.2: Bases that belong
+
+Depots on the ground of their biome came first (M5c). Then checkpoints:
+
+- `crates/sim/src/base.rs` has what all bases share, and a `Plan` says what one kind is like: `depot.rs` and `checkpoint.rs`. A new kind needs a plan, a place in `land.rs`, and its models in the game's `depot.rs`.
+- The first checkpoint comes right after the first depot. Later about two in three stretches between depots have one. A sign warns 230 m before it.
+- Five guards, a barrier across each lane, a hut, a stash and a jeep. Strangers queue, and the guards let them through one after the other, unless there is trouble.
+- The loud way is straight through the barriers. The quiet ways: a ridge beside the road to look and shoot down from, a dirt track behind it that goes around, crops and rocks to creep down through, and a borrowed car. Whoever drives slowly in an unarmed stranger's car, with nobody riding along, is taken for a stranger and let through.
+- Once every guard is down, the barriers stay up. There is no alarm box and no truck.
+- This is protocol 8, so both Decks must be updated together.
+
+- [x] Every way past it works, strangers queue and hit nothing, and the ridge has a clear view on every map tried (tests)
+- [ ] Frame times measured on both Decks
+- [ ] Chris likes going through loudly and quietly
+- [ ] **[2 Decks]** One scouts from the ridge while the other drives through
+- [ ] A second kind of base, which belongs to one biome: design first, and Chris reacts to it before it is built
+
+Frame rate: 60 fps while there is room. Chris would rather have better graphics at 45 fps than plainer ones at 60 (2026-12-31), so 45 is the floor if they ever need it. With the finer corn there is no need yet: on 2026-12-31 both Decks took 5.9 ms for the middle frame on the highway and under 8 ms for 99% of them.
 
 ## 10. Testing
 

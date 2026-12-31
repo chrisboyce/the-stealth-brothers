@@ -274,7 +274,7 @@ pub fn targets() -> Vec<Transform> {
 
 pub(crate) fn spawn_colliders(mut commands: Commands) {
     let layers = CollisionLayers::new(Layer::Ground, LayerMask::ALL);
-    let ground = crate::depot::solid_ground(triangles());
+    let ground = crate::base::solid_ground(triangles());
     commands.spawn((RigidBody::Static, ground, layers));
     // Nobody drives off the edge.
     for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {

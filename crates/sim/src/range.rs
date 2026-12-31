@@ -1,7 +1,7 @@
 //! Practice targets and the car's gun. Whoever shoots decides what was hit;
 //! the host keeps count of which targets are down.
 
-use crate::depot::{Depot, Kind, Of};
+use crate::base::{Base, Kind, Of};
 use crate::fight::{Act, Gun};
 use crate::fleet::{Car, MySeat, Seat};
 use crate::guards::{Guard, Mood};
@@ -140,7 +140,7 @@ pub struct Aim<'w, 's> {
     places: Res<'w, TargetPlaces>,
     down: Query<'w, 's, &'static Targets>,
     parts: Query<'w, 's, (&'static Kind, &'static Of)>,
-    depots: Query<'w, 's, &'static Depot>,
+    bases: Query<'w, 's, &'static Base>,
     guards: Query<'w, 's, (&'static Guard, &'static Transform)>,
 }
 
@@ -159,7 +159,7 @@ impl Aim<'_, '_> {
             .and_then(|hit| self.parts.get(hit.entity).ok())
             .and_then(|(kind, of)| match kind {
                 Kind::Tank(tank) => Some(Struck::Tank {
-                    base: self.depots.iter().find(|d| d.section == of.0)?.slot,
+                    base: self.bases.iter().find(|d| d.section == of.0)?.slot,
                     tank: *tank,
                 }),
                 _ => None,

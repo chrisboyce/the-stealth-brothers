@@ -1,7 +1,7 @@
 //! One car on the course, stepped as fast as this machine can.
 
+use crate::base::{Alarm, Base, Site};
 use crate::car::{Pedals, RIDE_HEIGHT};
-use crate::depot::Depot;
 use crate::fight::{Act, Arms, Gun, Life};
 use crate::fleet::{Car, DriverInput, Mine, MySeat, Seat, SeatRequest};
 use crate::guards::{Guard, Mood};
@@ -361,7 +361,7 @@ impl Two {
         self.cars(0).iter().find(|c| c.0.look == look).unwrap().0.id
     }
 
-    fn site(&mut self, i: usize) -> depot::Site {
+    fn site(&mut self, i: usize) -> Site {
         let world = self.app(i).world();
         let origin = world.resource::<tsb_net::Origin>();
         world.resource::<Land>().site(2, origin).unwrap()
@@ -795,9 +795,9 @@ fn a_crash_through_a_relay_settles() {
 }
 
 impl Two {
-    fn depot(&mut self, i: usize) -> Depot {
+    fn depot(&mut self, i: usize) -> Base {
         let world = self.app(i).world_mut();
-        *world.query::<&Depot>().single(world).unwrap()
+        *world.query::<&Base>().single(world).unwrap()
     }
 
     fn guards(&mut self, i: usize) -> Vec<(Guard, Vec3)> {
@@ -851,7 +851,7 @@ fn both_see_the_same_fight() {
     two.app(1)
         .world_mut()
         .write_message(Act::CutAlarm { base: 0 });
-    two.until(|t| (0..2).all(|i| t.depot(i).alarm == depot::Alarm::Cut));
+    two.until(|t| (0..2).all(|i| t.depot(i).alarm == Alarm::Cut));
 
     // Then the guest walks in, is shot down, and the host helps them up.
     let yard = Vec2::new(75.0, 104.0);
@@ -923,7 +923,7 @@ fn the_guest_can_ram_the_gate() {
     two.until(|t| {
         (0..2).all(|i| {
             let y = site.on_plan(t.car(i, jeep).1.translation).y;
-            t.depot(i).gate_down && y > 98.0
+            t.depot(i).smashed[0] && y > 98.0
         })
     });
 }

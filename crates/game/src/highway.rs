@@ -454,9 +454,14 @@ fn ground_colour(at: Vec3, up: f32, look: &Look) -> Color {
     };
     if let Some(field) = look.field {
         let there = ease(4.0, 8.0, look.off_road) * ease(0.8, 0.9, up);
-        // None on the depot's own land.
-        let there = there * ease(2.0, 18.0, look.depot);
+        // None on a base's land.
+        let there = there * ease(2.0, 18.0, look.base);
         colour = colour.mix(&of(&stock.fields[field as usize]), there);
+    }
+    let worn = 0.85 * (1.0 - ease(-1.0, 7.0, look.worn));
+    if worn > 0.0 {
+        let gravel = |b: Biome| of(&stock.gravel[b as usize]);
+        colour = colour.mix(&gravel(mix.from).mix(&gravel(mix.to), mix.t), worn);
     }
     colour
 }
@@ -506,7 +511,7 @@ pub fn depot_ground(land: &World, k: i32, shape: &[DepotFace]) -> Part {
 fn ground_stuff(up: f32, look: &Look) -> Stuff {
     let ploughed = look.field == Some(Field::Ploughed);
     let beach = look.mix.most() == Biome::Coast && look.height < land::WATER + 3.0;
-    let green = look.mix.most() != Biome::Desert && look.off_road > 4.0;
+    let green = look.mix.most() != Biome::Desert && look.off_road > 4.0 && look.worn > 3.0;
     if green && up > 0.66 && !ploughed && !beach {
         Stuff::Turf
     } else {

@@ -3,9 +3,10 @@
 //! them, and wakes the bases and puts out the cars along the road.
 
 use crate::Layer;
+use crate::base::{self, Base, GateGone, Of, Site};
 use crate::car::Wheels;
+use crate::checkpoint::Watch;
 use crate::course;
-use crate::depot::{self, Depot, GateGone, Of, Site, Walls};
 use crate::fight::Raid;
 use crate::fleet::{self, Car, Home};
 use crate::guards::Patrol;
@@ -28,7 +29,7 @@ const SOLID: f32 = 90.0;
 const SOLID_KEEP: f32 = 140.0;
 /// Closer than this, the game waits for it instead of leaving a hole.
 const SOLID_NOW: f32 = 30.0;
-/// The same for a depot as a whole.
+/// The same for a base as a whole.
 const WALLS: f32 = 430.0;
 const WALLS_KEEP: f32 = 620.0;
 /// A base wakes up when a player is this close to its land, and is forgotten,
@@ -97,8 +98,10 @@ impl Ground<'_> {
             return tile;
         };
         let walls = self.tiles.walls.get(&k).is_some_and(old);
-        // Metres into the depot's land, which is all its own.
+        // Metres into its land.
         match site.inside(at) {
+            // The ground there is like any other.
+            _ if !site.plan().own_ground => tile && walls,
             8.0.. => walls,
             -12.0..8.0 => tile && walls,
             _ => tile,
@@ -220,7 +223,7 @@ fn solids(land: &Generated, tile: IVec2) -> Vec<(Collider, Transform)> {
     if ground.is_empty() {
         return Vec::new();
     }
-    let mut out = vec![(depot::solid_ground(ground), Transform::default())];
+    let mut out = vec![(base::solid_ground(ground), Transform::default())];
     // As one, because a forest has very many.
     let plants: Vec<_> = land
         .plants(tile)
@@ -310,8 +313,7 @@ fn make_walls(
     around: Around,
     land: Res<Land>,
     origin: Res<Origin>,
-    walls: Res<Walls>,
-    awake: Query<&Depot>,
+    awake: Query<&Base>,
     mut tiles: ResMut<Tiles>,
     parts: Query<(Entity, &Of)>,
 ) {
@@ -339,7 +341,7 @@ fn make_walls(
             && let Some(site) = land.site(k, &origin)
             && distance(&site) < WALLS
         {
-            walls.spawn(&mut commands, &site);
+            site.plan().spawn(&mut commands, &site);
             tiles.walls.insert(k, step);
         }
     }
@@ -363,11 +365,11 @@ fn find_sites(
     land: Res<Land>,
     origin: Res<Origin>,
     maps: Query<&Map>,
-    new: Query<(Entity, &Depot), Without<Site>>,
+    new: Query<(Entity, &Base), Without<Site>>,
 ) {
     if maps.single().is_ok_and(|m| m.0 == land.seed) {
-        for (entity, depot) in &new {
-            if let Some(site) = land.site(depot.section, &origin) {
+        for (entity, base) in &new {
+            if let Some(site) = land.site(base.section, &origin) {
                 commands.entity(entity).insert((site, GateGone::default()));
             }
         }
@@ -380,17 +382,17 @@ fn wake_bases(
     land: Res<Land>,
     origin: Res<Origin>,
     tiles: Res<Tiles>,
-    awake: Query<(Entity, &Depot, &Site)>,
+    awake: Query<(Entity, &Base, &Site)>,
     guards: Query<(Entity, &crate::guards::Guard)>,
     cars: Query<(Entity, &Home)>,
 ) {
     let places = around.places();
-    for (entity, depot, site) in &awake {
+    for (entity, base, site) in &awake {
         if places.iter().any(|p| site.distance(*p) < FORGET) {
             continue;
         }
         commands.entity(entity).despawn();
-        for (guard, _) in guards.iter().filter(|g| g.1.base() == depot.slot) {
+        for (guard, _) in guards.iter().filter(|g| g.1.base() == base.slot) {
             commands.entity(guard).despawn();
         }
         // They are now like any other car.
@@ -406,18 +408,19 @@ fn wake_bases(
         }
         let slot = (0..16).find(|s| !awake.iter().any(|a| a.1.slot == *s));
         if let (Some(site), Some(slot)) = (land.site(k, &origin).filter(near), slot) {
-            let depot = Depot {
+            let base = Base {
                 section: k,
                 slot,
                 ..default()
             };
             commands.spawn((
                 Replicated,
-                depot,
+                base,
                 site,
                 GateGone::default(),
                 Raid::default(),
                 Patrol::default(),
+                Watch::default(),
             ));
             // One at a time, so that they get different numbers.
             return;
