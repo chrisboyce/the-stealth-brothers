@@ -334,7 +334,7 @@ Measured on 2026-12-30:
 - Simulated 100 ms, 20 ms jitter and 2% loss, on `fun-time`: the gunner's view shook 2.6 mm (median) and 13.8 mm (99th percentile), against the driver's own 1.7 and 13.0.
 - Drawing the course with `--pictures`: 3.9 to 4.0 ms a frame (median), 5.1 to 6.1 ms (99th percentile) on the Decks. This leaves out the screen, HUD, sound and network.
 
-Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's car jittered, made crash sounds when nothing was hit, and sometimes settled after a crash. Cause: updates came 200 to 400 ms unevenly, and playback only allowed for 100. In a test that imitates that connection, 99% of frames now change the drawn speed by less than about 25 mm a frame (it was 740; the driver's own is 16), and both players hear the same crashes. Not yet confirmed by Chris on the Decks.
+Through a relay (Chris, 2026-12-30, one Deck on a hotspot): the other player's car jittered, made crash sounds when nothing was hit, and sometimes settled after a crash. Cause: updates came 200 to 400 ms unevenly, and playback only allowed for 100. In a test that imitates that connection, 99% of frames now change the drawn speed by less than about 25 mm a frame (it was 740; the driver's own is 16), and both players hear the same crashes. Confirmed by Chris on both Decks, 2026-12-30: the gunner's view is perfectly smooth, no false crash sounds, and crashes settle naturally. Turns can show up to about a second late when packets are lost, but it never feels jittery.
 
 ### M4: First real game loop
 One arena, one weapon, one vehicle and one enemy type, playable solo with drop-in join. Include the friendly-fire toggle. Ship it to the friend through the updater, then decide what the game becomes.
