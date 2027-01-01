@@ -488,7 +488,7 @@ Then the farm, the base of the farmland (approved by Chris on 2027-01-01: "The f
 - This is protocol 9, so both Decks must be updated together.
 
 - [x] The hill has a clear view on every map tried, corn hides people except near the silos, and the quiet way, the barn, the fence and the truck work (tests)
-- [ ] Frame times measured on both Decks
+- [x] Frame times measured on both Decks. On 2026-12-31, CDeck and ODeck, middle frame: 5.9 and 5.9 ms on the highway at top speed (99% under 7.7), and 5.7 and 5.8 ms at a farm with `--pictures farm`. The slow frames there, 20 to 44 ms, are about where pictures are saved and the view jumps, so they say little about playing
 - [ ] Chris likes the farm, loudly and quietly
 - [ ] **[2 Decks]** One on the hill, one in the corn
 
