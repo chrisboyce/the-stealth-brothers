@@ -1,10 +1,11 @@
 //! What all bases along the highway have in common: where each one stands, what
 //! has happened to it, and what is solid in it. What a kind of base looks like
-//! is in its [`Plan`]: [`crate::depot`] and [`crate::checkpoint`].
+//! is in its [`Plan`]: [`crate::depot`], [`crate::checkpoint`] and
+//! [`crate::farm`].
 
 use crate::biome::{BIOMES, Biome};
 use crate::nav::Nav;
-use crate::{Layer, checkpoint, depot};
+use crate::{Layer, checkpoint, depot, farm};
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -17,15 +18,16 @@ use std::sync::LazyLock;
 pub enum BaseKind {
     Depot,
     Checkpoint,
+    Farm,
 }
 
 impl BaseKind {
     /// In the order of their numbers.
-    pub const ALL: [BaseKind; 2] = [BaseKind::Depot, BaseKind::Checkpoint];
+    pub const ALL: [BaseKind; 3] = [BaseKind::Depot, BaseKind::Checkpoint, BaseKind::Farm];
 
     pub fn plan(self) -> &'static Plan {
         static PLANS: LazyLock<[Plan; BaseKind::ALL.len()]> =
-            LazyLock::new(|| [depot::plan(), checkpoint::plan()]);
+            LazyLock::new(|| [depot::plan(), checkpoint::plan(), farm::plan()]);
         &PLANS[self as usize]
     }
 }
@@ -64,6 +66,24 @@ impl Gate {
     }
 }
 
+/// How the truck gets to a base that rings its alarm: straight along the road.
+#[derive(Clone, Copy, Debug)]
+pub struct HelpRoad {
+    /// Where it waits.
+    pub from: Vec2,
+    /// The guards get out once its `x` is past this.
+    pub stop: f32,
+    /// The line it drives along.
+    pub y: f32,
+}
+
+impl HelpRoad {
+    /// Along `x`: 1, or -1.
+    pub(crate) fn way(&self) -> f32 {
+        (self.stop - self.from.x).signum()
+    }
+}
+
 /// A kind of base. Places are in metres, `x` along the road and `y` away from
 /// it, around the plan's own zero.
 pub struct Plan {
@@ -81,6 +101,8 @@ pub struct Plan {
     pub late: Post,
     /// The guard who stands up there, and how high that is.
     pub tower: Option<(u8, f32)>,
+    /// Together with the first fuel tank.
+    pub tower_falls: bool,
     /// What guards look at while they rest.
     pub heart: Vec2,
     pub gates: Vec<Gate>,
@@ -91,6 +113,7 @@ pub struct Plan {
     pub tanks: Vec<Vec2>,
     /// The cars here: their looks, places and headings.
     pub cars: Vec<(u8, Vec2, f32)>,
+    pub help: Option<HelpRoad>,
     /// Solid ground and the like.
     pub(crate) plain: Vec<(Collider, Transform)>,
     /// What grows there, by biome.
@@ -120,12 +143,15 @@ impl Plan {
         }
         for solid in &self.solids {
             let layer = match solid.kind {
-                Kind::Fence | Kind::Gate(_) | Kind::Bar(_) => Layer::Fence,
+                Kind::Fence | Kind::Gate(_) | Kind::Bar(_) | Kind::FieldGate(_) | Kind::Rail(_) => {
+                    Layer::Fence
+                }
                 _ => Layer::Ground,
             };
             let Vec3 { x, y, z } = solid.size;
             let shape = match solid.kind {
-                Kind::Tank(_) => Collider::cylinder(x / 2.0, y),
+                Kind::Tank(_) | Kind::Silo => Collider::cylinder(x / 2.0, y),
+                Kind::BarnRoof => gable(solid.size),
                 _ => Collider::cuboid(x, y, z),
             };
             commands.spawn((
@@ -246,12 +272,59 @@ pub enum Kind {
     Bar(u8),
     /// The guards' hut.
     Booth,
+    /// A wooden gate, a piece of a wooden fence, and boards across a door. Cars
+    /// go through them, and nobody sees through the boards. Their numbers are
+    /// like a gate's.
+    FieldGate(u8),
+    Rail(u8),
+    Boards(u8),
+    House,
+    /// The roof over the house's door.
+    Porch,
+    Barn,
+    /// Pointed, along the way from the road.
+    BarnRoof,
+    Shed,
+    Silo,
+    /// Around a silo, for whoever keeps a lookout.
+    Walkway,
+    Hay,
     Tank(u8),
     Tower,
     AlarmBox,
     Stash(u8),
     Concrete,
     Asphalt,
+}
+
+impl Kind {
+    /// Its number in [`Plan::gates`], if it is one.
+    pub fn gate(self) -> Option<u8> {
+        match self {
+            Kind::Gate(i) | Kind::Bar(i) | Kind::FieldGate(i) | Kind::Rail(i) | Kind::Boards(i) => {
+                Some(i)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether it can be broken.
+    pub fn breaks(self) -> bool {
+        self.gate().is_some() || matches!(self, Kind::Tank(_) | Kind::Tower)
+    }
+}
+
+/// A roof this big around its middle, with its ridge along Z.
+fn gable(size: Vec3) -> Collider {
+    let Vec3 { x, y, z } = size / 2.0;
+    let ends = [-z, z].map(|z| {
+        [
+            Vec3::new(-x, -y, z),
+            Vec3::new(x, -y, z),
+            Vec3::new(0.0, y, z),
+        ]
+    });
+    Collider::convex_hull(ends.as_flattened()).expect("a roof")
 }
 
 pub struct Solid {
@@ -291,15 +364,15 @@ pub struct Base {
     pub slot: u8,
     /// Goes up when the base starts again.
     pub round: u8,
-    /// Gates and barriers that somebody has driven through.
-    pub smashed: [bool; 2],
+    /// What somebody has driven through: a bit for each of [`Plan::gates`].
+    pub smashed: u64,
     /// Barriers that are up.
     pub lifted: [bool; 2],
     /// The fuel tanks. The tower goes with them.
     pub blown: [bool; 2],
     pub alarm: Alarm,
     /// The stashes.
-    pub opened: [bool; 2],
+    pub opened: [bool; 3],
     /// The guards know that somebody is here.
     pub loud: bool,
     /// Every guard is down.
@@ -307,9 +380,17 @@ pub struct Base {
 }
 
 impl Base {
+    pub fn is_smashed(&self, gate: u8) -> bool {
+        self.smashed & (1 << gate) != 0
+    }
+
+    pub fn is_lifted(&self, gate: u8) -> bool {
+        self.lifted.get(usize::from(gate)).is_some_and(|l| *l)
+    }
+
     pub fn stands(&self, kind: Kind) -> bool {
         match kind {
-            Kind::Gate(i) | Kind::Bar(i) => !self.smashed[usize::from(i)],
+            _ if kind.gate().is_some_and(|i| self.is_smashed(i)) => false,
             Kind::Tank(i) => !self.blown[usize::from(i)],
             Kind::Tower => !self.blown.contains(&true),
             _ => true,
@@ -319,7 +400,7 @@ impl Base {
 
 /// The driver's device opens a gate at once, before the host has heard.
 #[derive(Component, Default)]
-pub(crate) struct GateGone(pub [bool; 2]);
+pub(crate) struct GateGone(pub u64);
 
 /// On whatever solid belongs to the base in a section.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,19 +424,14 @@ fn make_way(
         }
     }
     for (entity, kind, of, off) in &parts {
-        if !matches!(
-            kind,
-            Kind::Gate(_) | Kind::Bar(_) | Kind::Tank(_) | Kind::Tower
-        ) {
+        if !kind.breaks() {
             continue;
         }
         let base = bases.iter().find(|b| b.0.section == of.0);
         let stands = base.is_none_or(|(base, gone)| {
-            let open = match kind {
-                Kind::Gate(i) => gone.0[usize::from(*i)],
-                Kind::Bar(i) => gone.0[usize::from(*i)] || base.lifted[usize::from(*i)],
-                _ => false,
-            };
+            let open = kind
+                .gate()
+                .is_some_and(|i| gone.0 & (1 << i) != 0 || base.is_lifted(i));
             base.stands(*kind) && !open
         });
         if stands && off {

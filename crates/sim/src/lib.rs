@@ -1,6 +1,6 @@
 //! Gameplay rules; runs headless (PLAN.md section 8): the driving course and
 //! the cars of M3, the first base of M4, the endless highway of M5, and
-//! its traffic and checkpoints.
+//! its traffic, checkpoints and farms.
 
 // Bevy systems and queries are long by nature.
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -12,6 +12,7 @@ pub mod car;
 pub mod checkpoint;
 pub mod course;
 pub mod depot;
+pub mod farm;
 pub mod fight;
 pub mod fleet;
 pub mod ground;
@@ -80,6 +81,8 @@ pub fn add_headless_basics(app: &mut App) {
 mod checkpoint_tests;
 #[cfg(test)]
 mod depot_tests;
+#[cfg(test)]
+mod farm_tests;
 #[cfg(test)]
 mod highway_tests;
 #[cfg(test)]

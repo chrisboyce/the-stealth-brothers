@@ -27,6 +27,10 @@ use tsb_net::{LocalPlayer, MyView, Net, Origin, Phase, Player, Shift, Shifting, 
 /// Solid ground reaches this far around a player, and goes a little later.
 const SOLID: f32 = 90.0;
 const SOLID_KEEP: f32 = 140.0;
+/// While players are this close to a farm, its guards have ground to walk on
+/// wherever they are, and around the way for the truck this far.
+const GUARDED: f32 = 200.0;
+const AT_BASE: f32 = 42.0;
 /// Closer than this, the game waits for it instead of leaving a hole.
 const SOLID_NOW: f32 = 30.0;
 /// The same for a base as a whole.
@@ -250,16 +254,36 @@ fn make_ground(
     around: Around,
     land: Res<Land>,
     origin: Res<Origin>,
+    bases: Query<&Site, With<Base>>,
     mut tiles: ResMut<Tiles>,
 ) {
+    let host = around.net.phase() == Phase::Hosting;
     let places = around.places();
-    let places: Vec<(f64, f32)> = places
+    // The guards, and the truck that comes to help them, need some too.
+    let near = |s: &&Site| host && places.iter().any(|p| s.distance(*p) < GUARDED);
+    let guarded: Vec<(f64, f32, f32)> = bases
+        .iter()
+        .filter(near)
+        .flat_map(|site| {
+            let way = site.plan().help.filter(|_| !site.plan().own_ground);
+            let spots = way.into_iter().flat_map(|way| {
+                let to = site.plan().land.max.x - 10.0;
+                (0..=5).map(move |i| Vec2::new(way.from.x.lerp(to, i as f32 / 5.0), way.y))
+            });
+            spots.map(|at| {
+                let at = site.place(at, 0.0);
+                (origin.along(at.x), at.z, SOLID - AT_BASE)
+            })
+        })
+        .collect();
+    let places: Vec<(f64, f32, f32)> = places
         .iter()
         .filter(|p| !course::is_here(**p))
-        .map(|p| (origin.along(p.x), p.z))
+        .map(|p| (origin.along(p.x), p.z, 0.0))
+        .chain(guarded)
         .collect();
     let distance = |tile: IVec2| {
-        let far = places.iter().map(|p| tile_distance(tile, p.0, p.1));
+        let far = places.iter().map(|p| tile_distance(tile, p.0, p.1) + p.2);
         far.fold(f32::MAX, f32::min)
     };
     tiles.tiles.retain(|tile, solid| {
@@ -270,7 +294,7 @@ fn make_ground(
         keep
     });
     let reach = (SOLID / TILE).ceil() as i32;
-    for (along, z) in &places {
+    for (along, z, _) in &places {
         let middle = land::tile_at(*along, *z);
         for i in -reach..=reach {
             for j in -reach..=reach {

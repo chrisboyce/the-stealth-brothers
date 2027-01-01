@@ -45,7 +45,7 @@ pub(crate) fn on_plan(at: Vec3) -> Vec2 {
 pub(crate) fn map_with(turned: bool) -> u32 {
     let turns = |map: &u32| {
         let site = land::World::new(*map).site(2, &Origin(0));
-        site.is_some_and(|s| s.turned == turned)
+        site.is_some_and(|s| s.kind == BaseKind::Depot && s.turned == turned)
     };
     (1..).find(turns).unwrap()
 }
@@ -122,8 +122,7 @@ impl Play {
         }
         let world = self.0.world();
         let (land, origin) = (world.resource::<Land>(), world.resource::<Origin>());
-        let at = site.place(at, 0.0);
-        land.on_ground(origin.along(at.x), at.z, origin)
+        land.on_site(&site, at, origin)
     }
 
     fn aim(&mut self, at: Vec3) {
@@ -537,7 +536,7 @@ fn the_jeep_can_ram_the_gate_and_the_tanks() {
     base.drive(&[(81.0, 106.0, 20.0)], |_, _, v| {
         after = after.min(v.length())
     });
-    assert!(base.base().smashed[0]);
+    assert!(base.base().is_smashed(0));
     assert!(after > 9.0, "the gate stopped it: {after} m/s");
     base.act(Act::HitTank {
         base: 0,
@@ -572,7 +571,7 @@ fn the_jeep_can_jump_the_fence() {
         }
     });
     println!("over the fence at {highest} m");
-    assert!(!base.base().smashed[0]);
+    assert!(!base.base().is_smashed(0));
     base.run(1.0);
     let (_, at, _) = base.car(depot::JEEP);
     assert!(at.up().y > 0.8, "landed badly");

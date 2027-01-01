@@ -527,11 +527,20 @@ fn crash(
     let nose = site.on_plan(nose);
     let middle = site.on_plan(at.translation);
     let low = at.translation.y - site.y < 2.5;
+    // Its sides count too, not just its middle.
+    let across = (nose - middle).normalize_or_zero().perp() * half.x;
     for (i, gate) in plan.gates.iter().enumerate() {
-        let open = depot.smashed[i] || depot.lifted[i] || gone.0[i];
-        if !open && speed > 6.0 && low && gate.is_crossed(middle, nose) {
-            gone.0[i] = true;
-            let gate = i as u8;
+        let (i, bit) = (i as u8, 1 << i);
+        let open = depot.is_smashed(i) || depot.is_lifted(i) || gone.0 & bit != 0;
+        let hit = || {
+            [0.0, -1.0, 1.0].into_iter().any(|s| {
+                let side = across * s;
+                gate.is_crossed(middle + side, nose + side)
+            })
+        };
+        if !open && speed > 6.0 && low && hit() {
+            gone.0 |= bit;
+            let gate = i;
             acts.write(Act::SmashGate { base, gate });
         }
     }
@@ -675,7 +684,7 @@ fn hear_acts(
                 if let Some((mut depot, _, site)) = bases.iter_mut().find(|d| d.0.slot == base)
                     && let Some(gate) = site.plan().gates.get(i)
                 {
-                    depot.smashed[i] = true;
+                    depot.smashed |= 1 << i;
                     noise.write(Noise {
                         at: site.place(gate.middle(), 1.0),
                         reach: 90.0,
@@ -754,7 +763,9 @@ fn burn(
             for (guard, place) in &guards {
                 // The tower comes down with its guard.
                 let near = place.translation.distance(at) < BLAST;
-                let up = guard.base() == depot.slot && site.plan().is_up_there(guard.number());
+                let up = site.plan().tower_falls
+                    && guard.base() == depot.slot
+                    && site.plan().is_up_there(guard.number());
                 if (near || up) && guard.mood != Mood::Dead {
                     hurt.write(Hurt {
                         guard: guard.id,
@@ -871,11 +882,14 @@ fn drive_truck(
     ),
     help: &mut MessageWriter<Help>,
 ) {
+    let Some(road) = site.plan().help else { return };
     let here = site.on_plan(at.translation);
+    // How far past the place to stop it is.
+    let past = (here.x - road.stop) * road.way();
     let gets_out = match &mut raid.truck {
         Truck::Waiting => {
-            let (_, home, _) = depot::CARS[2];
-            let ready = car.driver.is_none() && car.gunner.is_none() && here.distance(home) < 9.0;
+            let home = here.distance(road.from) < 9.0;
+            let ready = car.driver.is_none() && car.gunner.is_none() && home;
             raid.truck = if ready {
                 help.write(Help::GetsIn {
                     base,
@@ -898,7 +912,7 @@ fn drive_truck(
             };
             let hit = old.replace(knocks.count).is_some_and(|o| o != knocks.count);
             let hard = if hit { knocks.strength } else { 0.0 };
-            let there = here.x < 88.0;
+            let there = past > 0.0;
             (there || *stuck > 2.0 || hard > 5.0).then_some(hard)
         }
         Truck::Done => return,
@@ -912,8 +926,9 @@ fn drive_truck(
         });
         return;
     }
-    let goal = site.place(Vec2::new((here.x - 14.0).max(70.0), 71.5), 0.0);
-    let speed = if here.x < 104.0 { 6.0 } else { 19.0 };
+    let goal = road.stop + (past + 14.0).min(18.0) * road.way();
+    let goal = site.place(Vec2::new(goal, road.y), 0.0);
+    let speed = if past > -16.0 { 6.0 } else { 19.0 };
     let pedals = autopilot::drive_to(at, velocity.0, goal, speed);
     commands.entity(entity).insert(AutoPilot(pedals));
 }

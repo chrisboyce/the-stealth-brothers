@@ -476,6 +476,7 @@ pub(crate) fn put(
 fn park_at_bases(
     mut commands: Commands,
     origin: Res<Origin>,
+    land: Res<Land>,
     mut requests: MessageReader<ParkAgain>,
     new: Query<Entity, Added<Base>>,
     sites: Query<&Site, With<Base>>,
@@ -495,7 +496,7 @@ fn park_at_bases(
         }
         for (look, at, heading) in site.plan().cars.iter().copied() {
             // Not exactly on the ground, which may slope.
-            let at = site.on_ground(at) + Vec3::Y * 0.2;
+            let at = land.on_site(site, at, &origin) + Vec3::Y * 0.2;
             if let Some(id) = ids.next() {
                 let car = park(&mut commands, &origin, id, look, at, site.yaw(heading));
                 commands.entity(car).insert(Home(base));

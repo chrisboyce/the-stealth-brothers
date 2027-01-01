@@ -493,6 +493,13 @@ pub fn bits(kind: LooseKind) -> ([&'static str; 2], i32) {
     }
 }
 
+/// A broken board.
+pub fn plank(colour: &str) -> Part {
+    let mut p = Part::in_the_air(false);
+    p.cube((colour, Stuff::Wood), [1.6, 0.06, 0.15], [0.0; 3]);
+    p
+}
+
 pub fn bit(colour: &str) -> Part {
     let mut p = Part::in_the_air(false);
     p.cube((colour, Stuff::Cloth), [0.2, 0.07, 0.13], [0.0; 3]);
@@ -500,7 +507,7 @@ pub fn bit(colour: &str) -> Part {
 }
 
 /// A house with a pointed roof, its front to -Z.
-fn house(p: &mut Part, size: Vec3, wall: (&str, Stuff), roof: (&str, Stuff)) {
+pub fn house(p: &mut Part, size: Vec3, wall: (&str, Stuff), roof: (&str, Stuff)) {
     let Vec3 { x: w, y: h, z: d } = size;
     p.cube(CONCRETE, [w + 0.6, 2.4, d + 0.6], [0.0, -1.0, 0.0]);
     let side = [

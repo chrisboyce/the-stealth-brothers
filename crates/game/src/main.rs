@@ -8,6 +8,7 @@ mod cars;
 mod depot;
 mod detail;
 mod fade;
+mod farm;
 mod figure;
 mod highway;
 mod hud;

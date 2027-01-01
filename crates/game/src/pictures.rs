@@ -37,7 +37,7 @@ use tsb_sim::{
 };
 
 /// Frame number, file name, and what happens before it.
-const SCRIPT: [(u32, &str, Scene); 97] = [
+const SCRIPT: [(u32, &str, Scene); 110] = [
     (90, "1-yard", Scene::Walk),
     (150, "2-driver", Scene::Drive { chase: false }),
     (420, "3-driving", Scene::Drive { chase: false }),
@@ -248,6 +248,20 @@ const SCRIPT: [(u32, &str, Scene); 97] = [
     (10200, "stop-7-desert", Scene::Lookout(Biome::Desert)),
     (10320, "stop-8-mountain", Scene::Lookout(Biome::Mountain)),
     (10440, "stop-9-coast", Scene::Lookout(Biome::Coast)),
+    // The first farm.
+    (10540, "farm-01-above", Scene::Farm(0)),
+    (10580, "farm-02-hill", Scene::Farm(1)),
+    (10620, "farm-03-road", Scene::Farm(2)),
+    (10660, "farm-04-corn", Scene::Farm(3)),
+    (10700, "farm-05-gate", Scene::Farm(4)),
+    (10740, "farm-06-yard", Scene::Farm(5)),
+    (10780, "farm-07-barn", Scene::Farm(6)),
+    (10820, "farm-08-alarm", Scene::Farm(7)),
+    (10860, "farm-09-silo", Scene::Farm(8)),
+    (10900, "farm-10-shed", Scene::Farm(9)),
+    (10940, "farm-11-house", Scene::Farm(10)),
+    (10980, "farm-12-west", Scene::Farm(11)),
+    (11080, "farm-13-broken", Scene::Farm(12)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -276,6 +290,8 @@ enum Scene {
     Base(Biome, usize),
     /// From one of [`STOP_VIEWS`].
     Checkpoint(usize),
+    /// From one of [`FARM_VIEWS`].
+    Farm(usize),
     /// Down from the ridge at the first one there.
     Lookout(Biome),
     /// A car through one of these, or through corn.
@@ -312,6 +328,23 @@ const STOP_VIEWS: [(Vec2, f32, Vec2); 6] = [
     (Vec2::new(-5.0, -9.5), 0.0, Vec2::new(4.0, 8.0)),
     (Vec2::new(-60.0, 108.0), 0.0, Vec2::new(20.0, 100.0)),
     (Vec2::new(-19.0, -8.0), 0.0, Vec2::new(2.0, 0.0)),
+];
+
+/// The same on the farm's.
+const FARM_VIEWS: [(Vec2, f32, Vec2); 13] = [
+    (Vec2::new(-70.0, -35.0), 42.0, Vec2::new(5.0, 70.0)),
+    (Vec2::new(54.0, -37.0), 0.0, Vec2::new(0.0, 72.0)),
+    (Vec2::new(-32.0, 3.0), 0.5, Vec2::new(5.0, 60.0)),
+    (Vec2::new(-55.0, 50.0), 0.0, Vec2::new(-20.0, 62.0)),
+    (Vec2::new(5.0, 26.0), 0.0, Vec2::new(0.0, 70.0)),
+    (Vec2::new(-10.0, 45.0), 0.0, Vec2::new(18.0, 75.0)),
+    (Vec2::new(0.0, 60.0), 0.0, Vec2::new(0.0, 92.0)),
+    (Vec2::new(-3.0, 78.0), 0.0, Vec2::new(4.0, 89.0)),
+    (Vec2::new(2.0, 66.0), 0.0, Vec2::new(13.0, 77.0)),
+    (Vec2::new(21.0, 48.0), 0.0, Vec2::new(28.0, 62.0)),
+    (Vec2::new(-4.0, 42.0), 0.0, Vec2::new(-20.0, 52.0)),
+    (Vec2::new(-52.0, 66.5), 0.0, Vec2::new(-10.0, 70.0)),
+    (Vec2::new(5.0, 28.0), 0.0, Vec2::new(-4.0, 42.0)),
 ];
 
 /// Where [`Scene::Vehicle`] is along the road.
@@ -647,30 +680,33 @@ fn act(
             }
             None
         }
-        Scene::Checkpoint(_) | Scene::Lookout(_) => {
+        Scene::Checkpoint(_) | Scene::Lookout(_) | Scene::Farm(_) => {
             if seat.0.is_some() {
                 requests.write(SeatRequest::Leave);
             }
             let (biome, view) = match scene {
                 Scene::Lookout(biome) => (Some(*biome), 1),
-                Scene::Checkpoint(view) => (None, *view),
+                Scene::Checkpoint(view) | Scene::Farm(view) => (None, *view),
                 _ => unreachable!(),
             };
+            let (kind, views, broken): (_, &[_], &[u8]) = match scene {
+                Scene::Farm(_) => (BaseKind::Farm, &FARM_VIEWS, &[0, 5, 6, 7]),
+                _ => (BaseKind::Checkpoint, &STOP_VIEWS, &[0, 1]),
+            };
             let mut sites = (0..400).filter_map(|k| land.site(k, &origin));
-            let site = sites
-                .find(|s| s.kind == BaseKind::Checkpoint && biome.is_none_or(|b| s.biome == b));
-            let (from, up, to) = STOP_VIEWS[view];
-            if view == 5 && frame + 25 == *due {
-                for gate in 0..2 {
-                    acts.write(Act::SmashGate { base: 0, gate });
+            let site = sites.find(|s| s.kind == kind && biome.is_none_or(|b| s.biome == b));
+            let (from, up, to) = views[view];
+            if view + 1 == views.len() && frame + 25 == *due {
+                for gate in broken {
+                    acts.write(Act::SmashGate {
+                        base: 0,
+                        gate: *gate,
+                    });
                 }
             }
             for mut fp in &mut players {
                 if let Some(site) = site {
-                    let on = |at: Vec2| {
-                        let at = site.place(at, 0.0);
-                        land.on_ground(origin.along(at.x), at.z, &origin)
-                    };
+                    let on = |at: Vec2| land.on_site(&site, at, &origin);
                     fp.put(on(from) + Vec3::Y * up, on(to) + Vec3::Y);
                 }
             }

@@ -13,7 +13,7 @@ pub use manifest::Manifest;
 
 /// The network protocol this source speaks. Goes in the manifest, and in the
 /// ALPN from M2 on.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const SIGNATURE_NAME: &str = "manifest.json.sig";

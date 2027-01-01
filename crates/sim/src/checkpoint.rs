@@ -83,6 +83,7 @@ pub(crate) fn plan() -> Plan {
         ],
         late: post(&[(0.0, 7.4)], PI),
         tower: None,
+        tower_falls: false,
         heart: Vec2::ZERO,
         gates: [-1.0, 1.0]
             .map(|s| Gate {
@@ -94,6 +95,7 @@ pub(crate) fn plan() -> Plan {
         stashes: vec![Vec2::new(11.5, -14.8)],
         tanks: Vec::new(),
         cars: vec![(crate::depot::JEEP, Vec2::new(21.0, -13.0), FRAC_PI_2)],
+        help: None,
         plain: Vec::new(),
         plants: BIOMES.map(|_| Vec::new()),
         solids,

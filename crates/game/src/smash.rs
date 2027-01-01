@@ -10,6 +10,7 @@ use bevy::light::NotShadowCaster;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use tsb_net::{MyView, Origin, Player, Shown};
+use tsb_sim::base::{Base, Kind, Site};
 use tsb_sim::car::RIDE_HEIGHT;
 use tsb_sim::course::random;
 use tsb_sim::fleet::CarSystems;
@@ -31,7 +32,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, load)
         .add_systems(
             Update,
-            (hit, press, fly, forget_far).chain().after(CarSystems),
+            (hit, splinter, press, fly, forget_far)
+                .chain()
+                .after(CarSystems),
         );
 }
 
@@ -59,6 +62,8 @@ pub struct Smashed {
     squares: [Detail; 3],
     flat: [Handle<Mesh>; 3],
     straw: [Handle<Mesh>; 3],
+    /// Long pieces of a fence.
+    planks: [Handle<Mesh>; 2],
 }
 
 /// Still standing.
@@ -104,6 +109,7 @@ fn load(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         patches,
         squares,
         flat: CROPS.map(|field| mesh(scenery::pressed(field, SQUARE))),
+        planks: ["a37d52", "9a7549"].map(|colour| mesh(scenery::plank(colour))),
         straw: ["d9b24c", "6f9440", "dcae34"].map(|colour| mesh(scenery::bit(colour))),
     });
 }
@@ -381,6 +387,70 @@ fn fly(
         let spin = thing.spin * dt;
         at.rotation = (Quat::from_scaled_axis(spin) * at.rotation).normalize();
         at.scale = Vec3::splat(thing.size * (thing.left / 0.4).min(1.0));
+    }
+}
+
+/// Wood flies when somebody drives through a fence or the boards at a base.
+fn splinter(
+    mut commands: Commands,
+    smashed: Res<Smashed>,
+    paint: Res<Paint>,
+    bases: Query<(&Base, &Site), Changed<Base>>,
+    cars: Query<(&Car, &Wheels, &Transform)>,
+    mut known: Local<HashMap<i32, u64>>,
+    mut smashes: MessageWriter<Smash>,
+) {
+    for (base, site) in &bases {
+        // Whatever was broken before we came is old.
+        let before = known.insert(base.section, base.smashed);
+        let new = base.smashed & !before.unwrap_or(base.smashed);
+        let wooden = |kind| matches!(kind, Kind::FieldGate(_) | Kind::Rail(_) | Kind::Boards(_));
+        for solid in site.plan().solids.iter().filter(|s| wooden(s.kind)) {
+            let Some(i) = solid.kind.gate().filter(|i| new & (1 << i) != 0) else {
+                continue;
+            };
+            let middle = site.transform() * solid.at;
+            let near = rolling(cars.iter()).into_iter().min_by(|a, b| {
+                let far = |c: &Transform| c.translation.distance(middle);
+                far(&a.0).total_cmp(&far(&b.0))
+            });
+            let Some((car, push, _)) = near else { continue };
+            // Where it went through, and not all along the fence.
+            let half = solid.size / 2.0;
+            let local = site.transform().compute_affine().inverse();
+            let there = local.transform_point3(car.translation);
+            let there = there.clamp(solid.at - half, solid.at + half);
+            let at = site.transform() * there;
+            let speed = push.length();
+            smashes.write(Smash {
+                at,
+                hard: (speed / 20.0).clamp(0.5, 1.0),
+            });
+            for n in 0..22 {
+                let r = |salt: i32| random(i32::from(i) * 50 + n, salt, 93);
+                let out = Vec3::new(r(1) - 0.5, r(2) * 0.8, r(3) - 0.5);
+                let plank = n < 7;
+                let size = if plank { 1.0 } else { 0.7 + 0.8 * r(6) };
+                let mesh = if plank {
+                    smashed.planks[n as usize % 2].clone()
+                } else {
+                    smashed.bits[LooseKind::Rail as usize][n as usize % 2].clone()
+                };
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(paint.plain.clone()),
+                    NotShadowCaster,
+                    Transform::from_translation(at + out * Vec3::new(2.4, 1.0, 2.4)),
+                    Flying {
+                        velocity: push * (0.4 + 0.7 * r(4)) + out * (4.0 + speed * 0.35),
+                        spin: out * 18.0,
+                        ground: site.y + 0.04,
+                        left: 1.4 + r(5),
+                        size,
+                    },
+                ));
+            }
+        }
     }
 }
 

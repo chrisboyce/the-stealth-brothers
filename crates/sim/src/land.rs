@@ -17,6 +17,7 @@ use crate::biome::{Biome, Blend};
 use crate::checkpoint;
 use crate::course::{Plant, random, smoothstep};
 use crate::depot;
+use crate::farm;
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -150,9 +151,10 @@ pub enum PropKind {
     Billboard,
     /// Warns of a checkpoint.
     Stop,
-    /// Points to the depot: towards +Z, or not.
+    /// Points to a depot or a farm: towards +Z, or not.
     Sign {
         right: bool,
+        farm: bool,
     },
     Barn,
     Silo,
@@ -385,9 +387,13 @@ struct Placed {
 }
 
 impl Section {
-    /// The top of the ridge at a checkpoint, and what is in front of it.
+    /// The top of the ridge at a checkpoint or the hill at a farm, and what is in
+    /// front of it.
     /// Nothing tall grows there, so that it is good to look down from.
     fn is_lookout(&self, at: Vec2) -> bool {
+        if let Some(farm) = self.on_farm(at) {
+            return farm::is_lookout(farm);
+        }
         self.base_of(BaseKind::Checkpoint).is_some_and(|base| {
             let out = (at.y - base.z) * if base.right { 1.0 } else { -1.0 };
             let long = (at.x - SECTION / 2.0).abs();
@@ -416,6 +422,13 @@ impl Section {
         self.base.filter(|b| b.kind == kind)
     }
 
+    /// From a place to the plan of the farm in this section.
+    fn on_farm(&self, at: Vec2) -> Option<Vec2> {
+        let Placed { z, right, .. } = self.base_of(BaseKind::Farm)?;
+        let turned = if right { -1.0 } else { 1.0 };
+        Some(Vec2::new(at.x - SECTION / 2.0, z - at.y) * turned)
+    }
+
     /// From the corner with the smallest X and Z to the other: what a base
     /// keeps clear.
     fn base_land(&self) -> Option<Rect> {
@@ -424,6 +437,17 @@ impl Section {
             BaseKind::Checkpoint => {
                 let middle = Vec2::new(SECTION / 2.0, self.base?.z);
                 Some(Rect::from_center_half_size(middle, checkpoint::HALF))
+            }
+            BaseKind::Farm => {
+                let Placed { z, right, .. } = self.base?;
+                let Rect { min, max } = farm::LAND;
+                let (low, high) = if right {
+                    (min.y, max.y)
+                } else {
+                    (-max.y, -min.y)
+                };
+                let (from, to) = (SECTION / 2.0 + min.x, SECTION / 2.0 + max.x);
+                Some(Rect::new(from, z + low, to, z + high))
             }
         }
     }
@@ -552,9 +576,9 @@ impl World {
         mix_of(near, far, tz)
     }
 
-    /// One in every four sections has a depot, and never two in a row. The
-    /// first one is close to the start.
-    pub fn has_depot(&self, k: i32) -> bool {
+    /// One in every four sections has a depot or a farm, and never two in a row.
+    /// The first one is close to the start.
+    fn has_big(&self, k: i32) -> bool {
         let group = k.div_euclid(4);
         let place = if group == 0 {
             2
@@ -562,6 +586,23 @@ impl World {
             1 + (self.r(group, 0, 1) * 3.0) as i32
         };
         k.rem_euclid(4) == place
+    }
+
+    /// In the farmland most of them are farms.
+    fn is_farmland(&self, k: i32) -> bool {
+        let all_farm = |t: f64| {
+            let mix = self.mix(section_start(k) + t * f64::from(SECTION));
+            mix.share(Biome::Farm) > 0.99 && mix.shore() == 0.0
+        };
+        [0.3, 0.5, 0.7].into_iter().all(all_farm) && self.r(k, 0, 9) < 0.85
+    }
+
+    pub fn has_depot(&self, k: i32) -> bool {
+        self.has_big(k) && !self.is_farmland(k)
+    }
+
+    pub fn has_farm(&self, k: i32) -> bool {
+        self.has_big(k) && self.is_farmland(k)
     }
 
     /// Somewhere between the depots there is often a checkpoint too. The
@@ -572,17 +613,18 @@ impl World {
             if group == 0 {
                 return k == 3;
             }
-            let depot = (0..4).find(|i| self.has_depot(group * 4 + i));
+            let depot = (0..4).find(|i| self.has_big(group * 4 + i));
             let place = (depot.unwrap_or(0) + 2) % 4;
             k.rem_euclid(4) == place && self.r(group, 0, 8) < 0.7
         };
-        let between = self.has_depot(k - 1) && self.has_depot(k + 1);
+        let between = self.has_big(k - 1) && self.has_big(k + 1);
         wanted(k) && !wanted(k - 1) && !between
     }
 
     pub fn base_kind(&self, k: i32) -> Option<BaseKind> {
         match () {
             _ if self.has_depot(k) => Some(BaseKind::Depot),
+            _ if self.has_farm(k) => Some(BaseKind::Farm),
             _ if self.has_checkpoint(k) => Some(BaseKind::Checkpoint),
             _ => None,
         }
@@ -590,7 +632,7 @@ impl World {
 
     /// The closest section with a depot from here on.
     pub fn next_depot(&self, k: i32) -> i32 {
-        (k..k + 8).find(|k| self.has_depot(*k)).unwrap_or(k)
+        (k..k + 400).find(|k| self.has_depot(*k)).unwrap_or(k)
     }
 
     /// Where the highway crosses the border before section `k`, and its slope
@@ -598,9 +640,9 @@ impl World {
     fn border(&self, k: i32) -> (f32, f32) {
         for k in [k, k - 1] {
             if let Some(kind) = self.base_kind(k) {
-                let beside = [k - 1, k + 1].into_iter().find(|k| self.has_depot(*k));
+                let beside = [k - 1, k + 1].into_iter().find(|k| self.has_big(*k));
                 let k = match kind {
-                    BaseKind::Depot => k,
+                    BaseKind::Depot | BaseKind::Farm => k,
                     BaseKind::Checkpoint => beside.unwrap_or(k),
                 };
                 // Keeps the depot's land on whole cells.
@@ -620,8 +662,11 @@ impl World {
     fn port(&self, k: i32, side: f32) -> Option<(f32, bool)> {
         for near in [k, k - 1] {
             // Room for the road past the depot, or around the checkpoint.
-            if self.base_kind(near).is_some() && self.yard_side(near) == side {
-                return None;
+            match self.base_kind(near) {
+                // Nothing passes a farm on either side.
+                Some(BaseKind::Farm) => return None,
+                Some(_) if self.yard_side(near) == side => return None,
+                _ => {}
             }
         }
         let r = |salt| self.r(k, side as i32, salt);
@@ -663,6 +708,7 @@ impl World {
         let kind = self.base_kind(k);
         let has_depot = kind == Some(BaseKind::Depot);
         let has_checkpoint = kind == Some(BaseKind::Checkpoint);
+        let has_farm = kind == Some(BaseKind::Farm);
         let ((z0, m0), (z1, m1)) = (self.border(k), self.border(k + 1));
         let start = section_start(k);
         let middle = |t: f32| {
@@ -672,7 +718,7 @@ impl World {
                 + m0 * SECTION * (t3 - 2.0 * t2 + t)
                 + z1 * (3.0 * t2 - 2.0 * t3)
                 + m1 * SECTION * (t3 - t2);
-            let calm = if has_depot {
+            let calm = if has_depot || has_farm {
                 0.0
             } else {
                 16.0 * t2 * (1.0 - t).powi(2)
@@ -736,8 +782,20 @@ impl World {
                 yard * (2.5 + (checkpoint::TRACK - 2.5) * smoothstep(0.36, 0.11, t))
             });
         }
+        if has_farm {
+            // From the highway to the gate on its side.
+            let along = |t: f32| (t - 0.5) * SECTION * -yard;
+            let (from, to) = (-284.0, farm::TRACK_END);
+            let ends = [from, to].map(|x: f32| 0.5 - x * yard / SECTION);
+            add(
+                RoadKind::Dirt,
+                ends[0].min(ends[1]),
+                ends[0].max(ends[1]),
+                &|t| yard * mix_of(2.5, farm::TRACK, smoothstep(from, -150.0, along(t))),
+            );
+        }
         for side in [-1.0f32, 1.0] {
-            if kind.is_some() && side == yard {
+            if kind.is_some() && (side == yard || has_farm) {
                 continue;
             }
             let r = |salt: u32| r(10 + salt + if side > 0.0 { 20 } else { 0 });
@@ -805,7 +863,7 @@ impl World {
             let z = section.middle(SECTION / 2.0);
             let up = match kind {
                 BaseKind::Depot => 0.0,
-                BaseKind::Checkpoint => {
+                BaseKind::Checkpoint | BaseKind::Farm => {
                     let along = start + f64::from(SECTION / 2.0);
                     self.hills(self.mix(along), &section, along, SECTION / 2.0, z)
                 }
@@ -839,8 +897,8 @@ impl World {
             let i = i as u32 * 10;
             let long = road.end() - road.start();
             let side = matches!(road.kind, RoadKind::Dirt | RoadKind::Frontage);
-            // Nobody sneaks around a checkpoint with a jump.
-            let around = i == 10 && section.base_of(BaseKind::Checkpoint).is_some();
+            // Nobody sneaks around a checkpoint with a jump, or to a farm.
+            let around = i == 10 && section.base.is_some_and(|b| b.kind != BaseKind::Depot);
             if !side || around || long < 300.0 || r(i) > 0.75 {
                 continue;
             }
@@ -886,11 +944,12 @@ impl World {
 
         let mut props = Vec::new();
         for (depot, x, from) in [(k + 1, SECTION - 110.0, 0.0), (k - 1, 110.0, PI)] {
-            if self.has_depot(depot) {
+            if self.has_big(depot) {
+                let farm = self.has_farm(depot);
                 let right = self.yard_side(depot) > 0.0;
                 let off = if right { 11.0 } else { -11.0 };
                 props.push(Prop {
-                    kind: PropKind::Sign { right },
+                    kind: PropKind::Sign { right, farm },
                     at: beside(highway, x, off),
                     yaw: ahead(highway, x) + from,
                 });
@@ -1098,12 +1157,12 @@ impl World {
             section: k,
             x: match kind {
                 BaseKind::Depot => start + middle - turned * 104.0,
-                BaseKind::Checkpoint => start + SECTION / 2.0,
+                BaseKind::Checkpoint | BaseKind::Farm => start + SECTION / 2.0,
             },
             y: up,
             z: match kind {
                 BaseKind::Depot => z + turned * HIGHWAY_ON_PLAN,
-                BaseKind::Checkpoint => z,
+                BaseKind::Checkpoint | BaseKind::Farm => z,
             },
             turned: right,
             biome: self.mix(section_start(k) + f64::from(middle)).most(),
@@ -1131,7 +1190,12 @@ impl World {
 
     /// Where player `id` comes back to at a base.
     pub fn start_at(&self, site: &Site, id: u8, origin: &Origin) -> Vec3 {
-        let at = site.place((site.plan().start)(id), 0.0);
+        self.on_site(site, (site.plan().start)(id), origin)
+    }
+
+    /// The ground at a place on a base's plan, also beyond its own land.
+    pub fn on_site(&self, site: &Site, at: Vec2, origin: &Origin) -> Vec3 {
+        let at = site.place(at, 0.0);
         self.on_ground(origin.along(at.x), at.z, origin)
     }
 
@@ -1201,13 +1265,16 @@ impl World {
         let mut ridge = (0.0, 0.0);
         if let (Some(land), Some(base)) = (section.base_land(), section.base) {
             let at = Vec2::new(x, z);
-            if base.kind == BaseKind::Checkpoint {
-                ridge = self.ridge(&base, along, at);
-            } else if land.contains(at) {
-                return Spot {
-                    height: depot::height(on_plan(at, base.z, base.right)),
-                    off_road,
-                };
+            match base.kind {
+                BaseKind::Checkpoint => ridge = self.ridge(&base, along, at),
+                BaseKind::Farm => ridge = section.on_farm(at).map_or(ridge, farm::hill),
+                BaseKind::Depot if land.contains(at) => {
+                    return Spot {
+                        height: depot::height(on_plan(at, base.z, base.right)),
+                        off_road,
+                    };
+                }
+                BaseKind::Depot => {}
             }
             clear = clear.min(distance(land, at));
         }
@@ -1330,8 +1397,17 @@ impl World {
 
     /// What stands in the square of crops at a place.
     fn crop(&self, section: &Section, along: f64, x: f32, z: f32) -> Option<Field> {
-        let (field, lane) = self.field(along, z)?;
         let at = Vec2::new(x, z);
+        if section.base_of(BaseKind::Farm).is_some()
+            && section.base_land().is_some_and(|land| land.contains(at))
+        {
+            // Its own corn, by whole squares.
+            let middle = ((at / PATCH).floor() + 0.5) * PATCH;
+            let corn = farm::has_corn(section.on_farm(middle)?)
+                && section.off_road(middle.x, middle.y) > PATCH / 2.0;
+            return corn.then_some(Field::Corn);
+        }
+        let (field, lane) = self.field(along, z)?;
         let half = PATCH * 0.7;
         let clear = !lane
             && field.tall() > 0.0
@@ -1505,14 +1581,7 @@ impl World {
                     base: section
                         .base_land()
                         .map_or(f32::MAX, |land| distance(land, Vec2::new(x, z0 + dz))),
-                    worn: section
-                        .base_of(BaseKind::Checkpoint)
-                        .and(section.base_land())
-                        .map_or(f32::MAX, |land| {
-                            // Not all the way along the road.
-                            let land = land.inflate(-4.0);
-                            distance(land, Vec2::new(x, z0 + dz))
-                        }),
+                    worn: worn(section, Vec2::new(x, z0 + dz)),
                     mix: self.patchy(mix, along, z0 + dz),
                     // Lanes are too narrow for big triangles.
                     field: field.filter(|f| !f.1 || coarse > 1).map(|f| f.0),
@@ -1727,13 +1796,32 @@ impl World {
             .collect()
     }
 
-    /// Rocks and bushes to hide behind, down from the ridge to a checkpoint.
-    /// The ones on a tile that starts there.
+    /// What is planted at a base: at a checkpoint rocks and bushes to hide behind,
+    /// down from the ridge. The ones on a tile that starts there.
     fn cover(&self, section: &Section, start: f64, x0: f32, z0: f32) -> Vec<(Plant, Transform)> {
+        let tile = Rect::new(x0, z0, x0 + TILE, z0 + TILE);
+        if let Some(farm) = section.base_of(BaseKind::Farm) {
+            let turned = if farm.right { -1.0 } else { 1.0 };
+            let all = farm::PLANTS.into_iter().enumerate();
+            return all
+                .filter_map(|(i, (plant, plan, size))| {
+                    let at =
+                        Vec2::new(SECTION / 2.0, farm.z) + plan * Vec2::new(1.0, -1.0) * turned;
+                    if !within(tile, at) {
+                        return None;
+                    }
+                    let (dx, dz) = (at.x - x0, at.y - z0);
+                    let spot = self.spot_in(section, start + f64::from(dx), at.x, at.y);
+                    let at = Transform::from_xyz(dx, spot.height - 0.15, dz)
+                        .with_rotation(Quat::from_rotation_y(i as f32 * 2.3))
+                        .with_scale(Vec3::splat(size));
+                    Some((plant, at))
+                })
+                .collect();
+        }
         let Some(base) = section.base_of(BaseKind::Checkpoint) else {
             return Vec::new();
         };
-        let tile = Rect::new(x0, z0, x0 + TILE, z0 + TILE);
         let side = if base.right { 1.0 } else { -1.0 };
         let r = |i: i32, salt: u32| self.r(section.k * 32 + i, 9, 340 + salt);
         (0..18)
@@ -1785,8 +1873,11 @@ impl World {
                 let at = Vec2::new(x, z);
                 let cleared = section.base.is_some_and(|base| {
                     section.base_land().is_some_and(|land| land.contains(at))
-                        && !(base.kind == BaseKind::Depot
-                            && depot::has_grass(on_plan(at, base.z, base.right)))
+                        && !match base.kind {
+                            BaseKind::Depot => depot::has_grass(on_plan(at, base.z, base.right)),
+                            BaseKind::Checkpoint => false,
+                            BaseKind::Farm => section.on_farm(at).is_some_and(farm::has_grass),
+                        }
                 });
                 let spot = self.spot_in(&section, along, x, z);
                 let wet = spot.height < WATER + 1.5 && self.sea(along) != 0.0;
@@ -1853,6 +1944,17 @@ impl World {
             })
             .collect()
     }
+}
+
+/// Metres to where a base without ground of its own has worn it bare.
+fn worn(section: &Section, at: Vec2) -> f32 {
+    if let Some(farm) = section.on_farm(at) {
+        return farm::worn(farm);
+    }
+    let checkpoint = section.base_of(BaseKind::Checkpoint);
+    // Not all the way along the road.
+    let land = checkpoint.and(section.base_land());
+    land.map_or(f32::MAX, |land| distance(land.inflate(-4.0), at))
 }
 
 /// Like `Rect::contains`, but never in two tiles.
@@ -1941,14 +2043,16 @@ mod tests {
             let all: Vec<_> = (0..200).map(|k| world.section(k)).collect();
             let count = |f: &dyn Fn(&Section) -> bool| all.iter().filter(|s| f(s)).count();
             let has = |s: &Section, kind| s.roads.iter().any(|r| r.kind == kind);
-            assert_eq!(count(&|s| s.base_of(BaseKind::Depot).is_some()), 50);
+            let big = |s: &Section| world.has_big(s.k);
+            assert_eq!(count(&big), 50);
+            assert!(count(&|s| s.base_of(BaseKind::Farm).is_some()) >= 4);
             assert!((40..130).contains(&count(&|s| has(s, RoadKind::Half))));
             assert!(count(&|s| has(s, RoadKind::Frontage)) > 50);
             assert!(count(&|s| has(s, RoadKind::Dirt)) > 80);
             assert!(count(&|s| !s.strays.is_empty()) > 60);
             assert!(count(&|s| !s.jumps.is_empty()) > 60);
             for k in 0..200 {
-                assert!(!(world.has_depot(k) && world.has_depot(k + 1)));
+                assert!(!(world.has_big(k) && world.has_big(k + 1)));
             }
         }
     }

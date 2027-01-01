@@ -42,8 +42,8 @@ const FORGET: f32 = 25.0;
 /// Points off for one bullet.
 const BULLET: f32 = 8.0;
 
-/// At the depot: the one in the tower, how many there are, and how many come
-/// later, on the truck.
+/// At the depot: the one in the tower, and how many there are. And how many
+/// come later, on the truck, to any base.
 pub const TOWER: u8 = 1;
 pub const POSTED: u8 = 6;
 pub const ON_TRUCK: u8 = 3;
@@ -426,6 +426,11 @@ fn get_hurt(
     }
 }
 
+/// The number of the first one who comes later.
+fn posted(site: &Site) -> u8 {
+    site.plan().posts.len() as u8
+}
+
 fn truck_guards(
     mut commands: Commands,
     mut help: MessageReader<Help>,
@@ -442,7 +447,7 @@ fn truck_guards(
                 for i in 0..ON_TRUCK {
                     let at = trucks.get(truck).copied().unwrap_or_default();
                     let brain = Brain::new(base, TOUGH, Task::Ride(truck));
-                    let id = state.slot * 16 + POSTED + i;
+                    let id = state.slot * 16 + posted(site) + i;
                     spawn(&mut commands, site, id, at, brain);
                 }
             }
@@ -457,7 +462,7 @@ fn truck_guards(
                     if brain.base != base {
                         continue;
                     }
-                    let side = f32::from(guard.number() - POSTED) - 1.0;
+                    let side = f32::from(guard.number() - posted(site)) - 1.0;
                     if let Ok(truck) = trucks.get(truck) {
                         let back = truck.back().with_y(0.0).normalize_or(Vec3::X);
                         let out = truck.translation + back * (3.4 + side.abs());
@@ -712,7 +717,7 @@ fn think(
         let fixed = plan.is_up_there(number);
         if brain.points <= 0.0 || guard.mood == Mood::Dead {
             // The tower's guard comes down with the tower.
-            if fixed && state.blown.contains(&true) && at.translation.y > 0.1 {
+            if fixed && plan.tower_falls && state.blown.contains(&true) && at.translation.y > 0.1 {
                 at.translation.y = (at.translation.y - 7.0 * dt).max(0.0);
             }
             continue;
@@ -728,7 +733,7 @@ fn think(
         }
         match brain.task {
             Task::Ride(truck) => {
-                let seat = f32::from(number - POSTED) - 1.0;
+                let seat = f32::from(number - posted(site)) - 1.0;
                 if let Ok(truck) = trucks.get(truck) {
                     let back = if seat == 0.0 { 1.5 } else { 0.7 };
                     at.translation = *truck * Vec3::new(seat * 0.5, 0.35, back);

@@ -287,7 +287,7 @@ fn go_to(
             Some(match base {
                 Some(site) => {
                     let facing = match site.kind {
-                        BaseKind::Depot => 0.0,
+                        BaseKind::Depot | BaseKind::Farm => 0.0,
                         BaseKind::Checkpoint => std::f32::consts::PI,
                     };
                     (land.start_at(site, me.id, &origin), site.yaw(facing))

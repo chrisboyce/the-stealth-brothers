@@ -255,6 +255,9 @@ fn base(
             let taken = seat.0.is_some_and(|s| checkpoint::is_disguise(&s.1));
             let hint = match site.kind {
                 BaseKind::Depot => "The fuel depot is over the ridge. Clear out the guards.",
+                BaseKind::Farm => {
+                    "The farm is across the road. Corn hides you, but not from the silo."
+                }
                 BaseKind::Checkpoint if taken => {
                     "In this car they take you for a stranger. Drive slowly and wait."
                 }
@@ -298,7 +301,7 @@ fn next_base(land: &Land, origin: &Origin, view: tsb_net::View) -> String {
         let site = land.site(k, origin)?;
         // Or where it lies across the highway.
         let place = match (site.kind, forwards) {
-            (BaseKind::Checkpoint, _) => SECTION / 2.0,
+            (BaseKind::Checkpoint | BaseKind::Farm, _) => SECTION / 2.0,
             (BaseKind::Depot, true) => 16.0,
             (BaseKind::Depot, false) => SECTION - 16.0,
         };
@@ -322,8 +325,16 @@ fn next_base(land: &Land, origin: &Origin, view: tsb_net::View) -> String {
             let left = ((left / 50.0).ceil() * 50.0) as u32;
             format!("Checkpoint on the road in {left} m")
         }
-        Some((left, side, _)) if left >= 950.0 => {
-            format!("Fuel depot in {:.1} km, on the {side}", left / 1000.0)
+        Some((left, side, kind)) if left >= 950.0 => {
+            let what = match kind {
+                BaseKind::Farm => "Guarded farm",
+                _ => "Fuel depot",
+            };
+            format!("{what} in {:.1} km, on the {side}", left / 1000.0)
+        }
+        Some((left, side, BaseKind::Farm)) => {
+            let left = ((left / 50.0).ceil() * 50.0) as u32;
+            format!("Guarded farm in {left} m, on the {side}")
         }
         Some((left, side, _)) => {
             let left = ((left / 50.0).ceil() * 50.0) as u32;

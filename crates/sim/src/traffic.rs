@@ -479,7 +479,7 @@ fn decide(
                 return None;
             }
             let (far, i) = checkpoint::to_barrier(site, at.translation, civ.forwards);
-            let shut = !base.smashed[i] && !base.lifted[i];
+            let shut = !base.is_smashed(i as u8) && !base.is_lifted(i as u8);
             (-15.0..QUEUE)
                 .contains(&far)
                 .then_some((far - car.ride().half.y, shut))

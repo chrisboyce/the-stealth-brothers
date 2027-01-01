@@ -148,7 +148,7 @@ fn a_fast_car_goes_through_both_barriers() {
     );
     let base = play.base();
     println!("never under {least} m/s; {base:?}");
-    assert_eq!(base.smashed, [true, false], "only the one on its lane");
+    assert_eq!(base.smashed, 1, "only the one on its lane");
     assert!(least > 12.0, "the barrier stopped it");
     assert!(base.loud);
 }
@@ -172,7 +172,7 @@ fn a_stranger_s_car_is_waved_through() {
     );
     let base = play.base();
     assert!(!base.loud, "they noticed");
-    assert_eq!(base.smashed, [false; 2]);
+    assert_eq!(base.smashed, 0);
     play.run(6.0);
     assert_eq!(play.base().lifted, [false; 2], "down again");
 }
@@ -253,7 +253,7 @@ fn traffic_queues_and_gets_through() {
             }
         }
         let base = play.base();
-        assert!(!base.loud && base.smashed == [false; 2], "{base:?}");
+        assert!(!base.loud && base.smashed == 0, "{base:?}");
         assert!(play.guards().iter().all(|g| g.0.mood == Mood::Calm));
         let _ = play.0.world().resource::<MyView>();
     }

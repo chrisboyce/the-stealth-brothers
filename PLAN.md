@@ -416,7 +416,7 @@ How it works:
 - Farmland has fields, barns, silos and wind turbines. Corn and sunflowers hide people from guards; wheat is too low. Mountains have forests, log cabins and lookout towers. The coast has the sea on one side, palms, boats and lighthouses. The sea slows cars and pushes them back to the beach.
 - Things to drive through stand along the road: bales, fruit stands, scarecrows, rails, logs, boxes, cones, parasols, tumbleweeds. Crops are pressed flat (`smash.rs`). They are only for show: each Deck works them out from where the cars are, nothing is sent, and they do not slow a car.
 - This is protocol 6, so both Decks must be updated together.
-- Depots have the ground, grass and plants of the land around them since M6.2. There is no kind of base yet that belongs to a biome.
+- Depots have the ground, grass and plants of the land around them since M6.2. The farm (M6.2) belongs to the farmland.
 
 - [x] The land is the same for both players, roads stay out of the sea and every biome has its own things (tests)
 - [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures`, CDeck and ODeck, middle frame: highway at top speed 5.0 and 5.3 ms (99% under 7.7, a few single frames of 18 to 27), standing beside the road in a biome 4.5 to 5.2, depot 4.9 and 4.9, a jeep going through corn seen from inside the corn 7.8 and 5.9. The drive goes through mountains and farmland only; the coast was measured standing still
@@ -466,7 +466,7 @@ How it works:
 
 Depots on the ground of their biome came first (M5c). Then checkpoints:
 
-- `crates/sim/src/base.rs` has what all bases share, and a `Plan` says what one kind is like: `depot.rs` and `checkpoint.rs`. A new kind needs a plan, a place in `land.rs`, and its models in the game's `depot.rs`.
+- `crates/sim/src/base.rs` has what all bases share, and a `Plan` says what one kind is like: `depot.rs`, `checkpoint.rs` and `farm.rs`. A new kind needs a plan, a place in `land.rs`, and its models in the game's `depot.rs`.
 - The first checkpoint comes right after the first depot. Later about two in three stretches between depots have one. A sign warns 230 m before it.
 - Five guards, a barrier across each lane, a hut, a stash and a jeep. Strangers queue, and the guards let them through one after the other, unless there is trouble.
 - The loud way is straight through the barriers. The quiet ways: a ridge beside the road to look and shoot down from, a dirt track behind it that goes around, crops and rocks to creep down through, and a borrowed car. Whoever drives slowly in an unarmed stranger's car, with nobody riding along, is taken for a stranger and let through.
@@ -477,7 +477,20 @@ Depots on the ground of their biome came first (M5c). Then checkpoints:
 - [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures highway`, CDeck and ODeck: middle frame 5.9 and 6.0 ms, 99% under 8.2. Single frames of about 20 ms, now and then up to 50, come every ten seconds or so at top speed, with or without checkpoints
 - [ ] Chris likes going through loudly and quietly
 - [ ] **[2 Decks]** One scouts from the ridge while the other drives through
-- [ ] A second kind of base, which belongs to one biome. A farm among the corn is proposed, with a map (project library, `farm-map`); Chris reacts to it before it is built
+
+Then the farm, the base of the farmland (approved by Chris on 2027-01-01: "The farm sounds fun as you've described it!"; map in the project library, `farm-map`):
+
+- `crates/sim/src/farm.rs` has its plan, and the game's `farm.rs` draws it. In the farmland most of the places for a depot have a farm instead, so the first one is usually 4 to 15 km from the start. Signs with a barn on them point to it. Nothing else passes a farm: no side roads, only its own track.
+- Seven guards. One looks down from a walkway on a silo, so corn close to the silos hides nobody from them. The hill across the road sees most of the guards, but not the alarm box, which is in the barn.
+- The quiet way: through the corn in the west, a gap in the fence and the small door at the back of the barn, once the friend on the hill has shot the one on the silo.
+- The loud way: a car breaks through the gate, any piece of the wooden fence, and the boards at the back of the barn.
+- If the alarm rings, three more guards come by truck up the track through the corn. Three stashes, a fuel tank, and a sports car in the shed.
+- This is protocol 9, so both Decks must be updated together.
+
+- [x] The hill has a clear view on every map tried, corn hides people except near the silos, and the quiet way, the barn, the fence and the truck work (tests)
+- [ ] Frame times measured on both Decks
+- [ ] Chris likes the farm, loudly and quietly
+- [ ] **[2 Decks]** One on the hill, one in the corn
 
 Frame rate: 60 fps while there is room. Chris would rather have better graphics at 45 fps than plainer ones at 60 (2026-12-31), so 45 is the floor if they ever need it. With the finer corn there is no need yet: on 2026-12-31 both Decks took 5.9 ms for the middle frame on the highway and under 8 ms for 99% of them.
 

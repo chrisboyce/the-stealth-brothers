@@ -3,6 +3,7 @@
 
 use crate::cars::Shake;
 use crate::detail::Detail;
+use crate::farm;
 use crate::highway::depot_ground;
 use crate::model::{self, Part, Stuff};
 use crate::part::Dye;
@@ -15,7 +16,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tsb_net::{LocalPlayer, Origin};
-use tsb_sim::base::{Base, BaseKind, Kind, Of, place};
+use tsb_sim::base::{Base, BaseKind, Kind, Of, Solid, place};
 use tsb_sim::biome::{BIOMES, Biome};
 use tsb_sim::checkpoint;
 use tsb_sim::course::{Plant, random};
@@ -76,7 +77,8 @@ struct BaseLook {
     always: Vec<(Detail, bool)>,
     /// The same for what grows there, by biome.
     plants: [Vec<(Detail, bool)>; BIOMES.len()],
-    parts: Vec<(Shows, Detail)>,
+    /// What can be broken, and what is left of it, each at its place.
+    parts: Vec<(Shows, Detail, Transform)>,
     arms: Vec<Detail>,
 }
 
@@ -121,21 +123,14 @@ fn standing(kind: BaseKind, plants: Option<Biome>, fine: bool) -> Pieces {
                 piece(pivot(gate), true, &|p| barrier_foot(p, gate));
             }
         }
+        BaseKind::Farm => farm::extras(|at, make| piece(at, true, make)),
     }
-    for solid in kind.plan().solids.iter().filter(|s| !breaks(s.kind)) {
+    for solid in kind.plan().solids.iter().filter(|s| !s.kind.breaks()) {
         piece(solid.at, true, &|p| {
             build(p, solid.kind, solid.at, solid.size);
         });
     }
     pieces
-}
-
-/// Whether it can be broken, and so needs a mesh of its own.
-fn breaks(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Gate(_) | Kind::Bar(_) | Kind::Tank(_) | Kind::Tower
-    )
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
@@ -168,11 +163,12 @@ fn look_of(base: BaseKind, meshes: &mut Assets<Mesh>) -> BaseLook {
             make(&mut part);
             part
         });
-        look.parts.push((Shows { kind, broken }, detail));
+        look.parts.push((Shows { kind, broken }, detail, default()));
     };
-    let arms = |s: &&tsb_sim::base::Solid| matches!(s.kind, Kind::Bar(_));
-    let solids = &base.plan().solids;
-    for solid in solids.iter().filter(|s| breaks(s.kind) && !arms(s)) {
+    // Those need a mesh of their own, but arms and fences share theirs.
+    let alone = |s: &&Solid| matches!(s.kind, Kind::Gate(_) | Kind::Tank(_) | Kind::Tower);
+    let plan = base.plan();
+    for solid in plan.solids.iter().filter(alone) {
         show(solid.kind, false, &|p| {
             build(p, solid.kind, solid.at, solid.size)
         });
@@ -192,12 +188,26 @@ fn look_of(base: BaseKind, meshes: &mut Assets<Mesh>) -> BaseLook {
             .collect();
         return look;
     }
-    show(Kind::Tower, false, &ladder);
-    // What is left of things.
-    show(Kind::Tower, true, &fallen);
-    for i in 0..depot::TANKS.len() {
-        show(Kind::Tank(i as u8), true, &|p| wreck(p, i));
+    for (i, tank) in plan.tanks.iter().enumerate() {
+        show(Kind::Tank(i as u8), true, &|p| wreck(p, i, *tank));
     }
+    if base == BaseKind::Farm {
+        for wood in farm::Wood::ALL {
+            for broken in [false, true] {
+                let detail = Detail::new(meshes, |fine| {
+                    let mut part = Part::new(fine);
+                    farm::wood(&mut part, wood, broken);
+                    part
+                });
+                let all = farm::all_wood().into_iter().filter(|w| w.1 == wood);
+                look.parts
+                    .extend(all.map(|(kind, _, at)| (Shows { kind, broken }, detail.clone(), at)));
+            }
+        }
+        return look;
+    }
+    show(Kind::Tower, false, &ladder);
+    show(Kind::Tower, true, &fallen);
     show(Kind::Gate(0), true, &bent);
     look
 }
@@ -324,8 +334,8 @@ fn fallen(fallen: &mut Part) {
     }
 }
 
-fn wreck(wreck: &mut Part, i: usize) {
-    let p = place(depot::TANKS[i], 0.0);
+fn wreck(wreck: &mut Part, i: usize, tank: Vec2) {
+    let p = place(tank, 0.0);
     let flat = Transform::from_translation(p + Vec3::Y * 0.04);
     wreck.cone(("35302b", Stuff::Stone), 5.5, 5.5, 0.08, 14, flat);
     for k in 0..9 {
@@ -395,8 +405,8 @@ fn draw_bases(
                     part.insert(NotShadowCaster);
                 }
             }
-            for (shows, detail) in &look.parts {
-                c.spawn((*shows, Of(k), detail.mesh(), paint.clone()));
+            for (shows, detail, at) in &look.parts {
+                c.spawn((*shows, Of(k), detail.mesh(), paint.clone(), *at));
             }
             for (gate, detail) in look.arms.iter().enumerate() {
                 let gate = gate as u8;
@@ -587,8 +597,16 @@ fn build(p: &mut Part, kind: Kind, at: Vec3, size: Vec3) {
             }
         }
         Kind::Booth => booth(p, at, size),
-        // `arm` draws it.
-        Kind::Bar(_) => {}
+        // `arm` draws the first, and `farm::wood` the others.
+        Kind::Bar(_) | Kind::FieldGate(_) | Kind::Rail(_) | Kind::Boards(_) => {}
+        Kind::House
+        | Kind::Porch
+        | Kind::Barn
+        | Kind::BarnRoof
+        | Kind::Shed
+        | Kind::Silo
+        | Kind::Walkway
+        | Kind::Hay => farm::build(p, kind, at, size),
         Kind::Tower => block(WOOD.into()),
         Kind::Concrete => block(("b7b3a6", Stuff::Concrete).into()),
         Kind::Asphalt => block(("55565a", Stuff::Road).into()),
@@ -859,7 +877,7 @@ fn lift_arms(time: Res<Time>, bases: Query<&Base>, mut arms: Query<(&mut Arm, &m
     let step = time.delta_secs() / 0.9;
     for (mut arm, mut at) in &mut arms {
         let base = bases.iter().find(|b| b.section == arm.section);
-        let goal = f32::from(base.is_some_and(|b| b.lifted[usize::from(arm.gate)]));
+        let goal = f32::from(base.is_some_and(|b| b.is_lifted(arm.gate)));
         if arm.up == goal {
             continue;
         }

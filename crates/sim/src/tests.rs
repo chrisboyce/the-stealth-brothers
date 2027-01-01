@@ -923,7 +923,7 @@ fn the_guest_can_ram_the_gate() {
     two.until(|t| {
         (0..2).all(|i| {
             let y = site.on_plan(t.car(i, jeep).1.translation).y;
-            t.depot(i).smashed[0] && y > 98.0
+            t.depot(i).is_smashed(0) && y > 98.0
         })
     });
 }

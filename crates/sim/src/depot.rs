@@ -8,7 +8,7 @@
 //! it, which are as around them. Every device builds them from the
 //! same numbers. Only what changes ([`base::Base`]) is sent.
 
-use crate::base::{Gate, Kind, Plan, Post, Solid, place, solid_ground};
+use crate::base::{Gate, HelpRoad, Kind, Plan, Post, Solid, place, solid_ground};
 use crate::biome::{BIOMES, Biome};
 use crate::course::{Plant, Ramp, noise, random, smoothstep};
 use crate::guards;
@@ -388,6 +388,7 @@ pub(crate) fn plan() -> Plan {
         ],
         late: post(&[Vec2::new(78.0, 92.0)], PI),
         tower: Some((guards::TOWER, TOWER_TALL)),
+        tower_falls: true,
         heart: Vec2::new(75.0, 120.0),
         gates: vec![Gate {
             from: Vec2::new(GATE.0, YARD.min.y),
@@ -397,6 +398,11 @@ pub(crate) fn plan() -> Plan {
         stashes: STASHES.to_vec(),
         tanks: TANKS.to_vec(),
         cars: CARS.to_vec(),
+        help: Some(HelpRoad {
+            from: CARS[2].1,
+            stop: 88.0,
+            y: 71.5,
+        }),
         plain,
         plants,
         solids,

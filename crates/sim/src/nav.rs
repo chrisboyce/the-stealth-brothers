@@ -26,7 +26,12 @@ impl Nav {
         let walls: Vec<Rect> = solids
             .iter()
             // The guards open gates for each other.
-            .filter(|s| !matches!(s.kind, Kind::Gate(_) | Kind::Bar(_) | Kind::Asphalt))
+            .filter(|s| {
+                !matches!(
+                    s.kind,
+                    Kind::Gate(_) | Kind::Bar(_) | Kind::FieldGate(_) | Kind::Asphalt
+                )
+            })
             .filter(|s| s.at.y - s.size.y / 2.0 < 1.5 && s.at.y + s.size.y / 2.0 > 0.4)
             .map(|s| {
                 let half = s.size.xz() / 2.0 + ROOM;

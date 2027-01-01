@@ -4,6 +4,7 @@
 use crate::depot::{Bare, DepotFace};
 use crate::detail::{Detail, Eye};
 use crate::fade::{Fade, FadeAll};
+use crate::farm::barn_mark;
 use crate::model::{self, Part, Stuff};
 use crate::scenery;
 use crate::smash::Smashed;
@@ -735,7 +736,7 @@ fn draw_prop(p: &mut Part, kind: PropKind, at: Transform) {
             let text = face * Transform::from_xyz(0.0, -1.15, 0.06);
             p.block(WHITE, Vec3::new(6.0, 0.35, 0.05), text);
         }
-        PropKind::Sign { right } => {
+        PropKind::Sign { right, farm } => {
             for i in 0..2 {
                 let (size, middle) = board(i);
                 p.block(DARK, size, middle);
@@ -744,12 +745,17 @@ fn draw_prop(p: &mut Part, kind: PropKind, at: Transform) {
             p.block(WHITE, size, middle);
             let face = middle * Transform::from_xyz(0.0, 0.0, size.z / 2.0);
             p.block(RED, size.with_z(0.05) - Vec3::new(0.24, 0.24, 0.0), face);
-            // A fuel tank, and an arrow to the side where the depot is.
+            // A fuel tank or a barn, and an arrow to the side where that is.
             let world = if right { Vec3::Z } else { Vec3::NEG_Z };
             let side = (at.rotation.inverse() * world).x.signum();
             let tank = face * Transform::from_xyz(-side * 1.2, 0.0, 0.05);
-            p.block(WHITE, Vec3::new(0.8, 0.95, 0.05), tank);
-            p.block(RED, Vec3::new(0.84, 0.18, 0.08), tank);
+            if farm {
+                p.block(WHITE, Vec3::new(1.0, 1.15, 0.05), tank);
+                barn_mark(p, tank * Transform::from_xyz(0.0, -0.05, 0.03));
+            } else {
+                p.block(WHITE, Vec3::new(0.8, 0.95, 0.05), tank);
+                p.block(RED, Vec3::new(0.84, 0.18, 0.08), tank);
+            }
             let shaft = face * Transform::from_xyz(side * 0.35, 0.0, 0.05);
             p.block(WHITE, Vec3::new(1.4, 0.2, 0.05), shaft);
             for s in [-1.0, 1.0] {
