@@ -474,10 +474,10 @@ Depots on the ground of their biome came first (M5c). Then checkpoints:
 - This is protocol 8, so both Decks must be updated together.
 
 - [x] Every way past it works, strangers queue and hit nothing, and the ridge has a clear view on every map tried (tests)
-- [ ] Frame times measured on both Decks
+- [x] Frame times measured on both Decks. On 2026-12-31, with `--pictures highway`, CDeck and ODeck: middle frame 5.9 and 6.0 ms, 99% under 8.2. Single frames of about 20 ms, now and then up to 50, come every ten seconds or so at top speed, with or without checkpoints
 - [ ] Chris likes going through loudly and quietly
 - [ ] **[2 Decks]** One scouts from the ridge while the other drives through
-- [ ] A second kind of base, which belongs to one biome: design first, and Chris reacts to it before it is built
+- [ ] A second kind of base, which belongs to one biome. A farm among the corn is proposed, with a map (project library, `farm-map`); Chris reacts to it before it is built
 
 Frame rate: 60 fps while there is room. Chris would rather have better graphics at 45 fps than plainer ones at 60 (2026-12-31), so 45 is the floor if they ever need it. With the finer corn there is no need yet: on 2026-12-31 both Decks took 5.9 ms for the middle frame on the highway and under 8 ms for 99% of them.
 
